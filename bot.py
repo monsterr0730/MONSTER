@@ -80,9 +80,8 @@ def connect_mongodb():
 client = connect_mongodb()
 db = client["group_bot"]
 
-users_collection = db["users"]  # Admin and resellers
-keys_collection = db["keys"]     # All keys (group keys)
-groups_collection = db["groups"]
+users_collection = db["users"]
+keys_collection = db["keys"]
 settings_collection = db["settings"]
 
 print(f"📅 Server Time: {format_ist_time(get_current_ist())}")
@@ -91,7 +90,6 @@ print(f"📅 Server Time: {format_ist_time(get_current_ist())}")
 active_attacks = {}
 cooldown = {}
 maintenance_mode = False
-group_active_users = {}  # Track which users have active keys
 
 # ========== LOAD/SAVE FUNCTIONS ==========
 def load_users():
@@ -147,32 +145,6 @@ def save_keys(keys_data):
     except Exception as e:
         print(f"Error saving keys: {e}")
 
-def load_groups():
-    groups = {}
-    try:
-        for group_data in groups_collection.find():
-            groups[group_data["group_id"]] = {
-                "attack_time": group_data.get("attack_time", 60),
-                "added_by": group_data.get("added_by"),
-                "added_at": group_data.get("added_at")
-            }
-    except Exception as e:
-        print(f"Error loading groups: {e}")
-    return groups
-
-def save_groups(groups_data):
-    try:
-        groups_collection.delete_many({})
-        for group_id, info in groups_data.items():
-            groups_collection.insert_one({
-                "group_id": group_id,
-                "attack_time": info.get("attack_time"),
-                "added_by": info.get("added_by"),
-                "added_at": info.get("added_at")
-            })
-    except Exception as e:
-        print(f"Error saving groups: {e}")
-
 def load_settings():
     try:
         settings = settings_collection.find_one({"_id": "settings"})
@@ -195,7 +167,6 @@ users_data = load_users()
 users = users_data["users"]
 resellers = users_data.get("resellers", [])
 keys_data = load_keys()
-groups = load_groups()
 settings = load_settings()
 
 MAX_CONCURRENT = settings.get("max_concurrent", 2)
@@ -271,8 +242,8 @@ def check_active_attack_by_target(ip, port):
                 return None
     return None
 
-def check_user_group_expiry(user_id):
-    """Check if user has any valid group key"""
+def check_user_expiry(user_id):
+    """Check if user has any valid key"""
     now = time.time()
     for key, info in keys_data.items():
         if info.get("used_by") == user_id and info.get("used") == True and now < info["expires_at"]:
@@ -349,7 +320,7 @@ def attack_cleanup():
 attack_cleanup_thread = threading.Thread(target=attack_cleanup, daemon=True)
 attack_cleanup_thread.start()
 
-# ========== PRIVATE CHAT COMMANDS (Only for Admin & Resellers) ==========
+# ========== PRIVATE CHAT COMMANDS ==========
 @bot.message_handler(commands=['start'], func=lambda msg: msg.chat.type == "private")
 def start_private(msg):
     uid = str(msg.chat.id)
@@ -368,11 +339,6 @@ def start_private(msg):
 │ 📅 {current_time}
 │
 │ 📝 COMMANDS:
-│
-│ 👥 GROUP MANAGEMENT:
-│   /addgroup GROUP_ID TIME
-│   /removegroup GROUP_ID
-│   /allgroups
 │
 │ 🔑 KEY MANAGEMENT:
 │   /genkey 1d - Generate 1 key
@@ -415,73 +381,90 @@ def start_private(msg):
         bot.reply_to(msg, styled_msg("RESELLER PANEL", content, "success"))
     
     else:
-        bot.reply_to(msg, "❌ This bot works ONLY in GROUPS!\n\nAdd this bot to a group and use /redeem KEY to get access.")
+        # Normal users - show redeem option
+        has_access = check_user_expiry(uid)
+        if has_access:
+            for key, info in keys_data.items():
+                if info.get("used_by") == uid and info.get("used") == True:
+                    expiry = datetime.fromtimestamp(info["expires_at"]).strftime('%d %b %Y, %I:%M %p')
+                    duration = format_duration(info['duration_value'], info['duration_unit'])
+                    break
+            else:
+                expiry = "Unknown"
+                duration = "Unknown"
+            
+            content = f"""│ ✅ YOUR ACCESS
+│
+│ 👤 User: {uid}
+│ ⏰ Duration: {duration}
+│ 📅 Expires: {expiry}
+│
+│ ⚡ Max Attack Time: 300s
+│ 📅 {current_time}
+│
+│ 📝 TO ATTACK:
+│ Add this bot to any group and use /attack command
+│
+│ 📝 COMMANDS:
+│   /redeem KEY - Activate your key
+│   /start - Check status"""
+            bot.reply_to(msg, styled_msg("USER PANEL", content, "success"))
+        else:
+            content = f"""│ 🔑 NO ACTIVE KEY
+│
+│ You don't have an active key!
+│
+│ 📝 To get access:
+│ 1. Get a key from owner/reseller
+│ 2. Use /redeem KEY
+│
+│ 📅 {current_time}
+│
+│ 📝 COMMANDS:
+│   /redeem KEY - Activate your key
+│   /start - Check status"""
+            bot.reply_to(msg, styled_msg("ACCESS REQUIRED", content, "warning"))
 
-@bot.message_handler(commands=['addgroup'], func=lambda msg: msg.chat.type == "private")
-def add_group(msg):
+@bot.message_handler(commands=['redeem'], func=lambda msg: msg.chat.type == "private")
+def redeem_private(msg):
     uid = str(msg.chat.id)
     
-    if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
-        return
-    
-    args = msg.text.split()
-    if len(args) != 3:
-        bot.reply_to(msg, "⚠️ Usage: /addgroup GROUP_ID TIME\n📌 Example: /addgroup -100123456789 60\n⏱️ Time: 10 to 300 seconds")
-        return
-    
-    group_id = args[1]
-    try:
-        attack_time = int(args[2])
-        if attack_time < 10 or attack_time > 300:
-            bot.reply_to(msg, "❌ Attack time must be 10-300 seconds!")
-            return
-    except:
-        bot.reply_to(msg, "❌ Invalid time!")
-        return
-    
-    groups[group_id] = {"attack_time": attack_time, "added_by": uid, "added_at": time.time()}
-    save_groups(groups)
-    
-    bot.reply_to(msg, f"✅ GROUP CONFIGURED!\n👥 Group ID: {group_id}\n⏱️ Max Attack Time: {attack_time}s\n\n📝 Users need to redeem keys to attack in this group!")
-
-@bot.message_handler(commands=['removegroup'], func=lambda msg: msg.chat.type == "private")
-def remove_group_cmd(msg):
-    uid = str(msg.chat.id)
-    
-    if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
+    if check_maintenance():
+        bot.reply_to(msg, styled_msg("MAINTENANCE MODE", "│ 🔧 Bot is under maintenance!", "warning"))
         return
     
     args = msg.text.split()
     if len(args) != 2:
-        bot.reply_to(msg, "⚠️ Usage: /removegroup GROUP_ID")
+        bot.reply_to(msg, "⚠️ Usage: /redeem KEY")
         return
     
-    group_id = args[1]
-    if group_id in groups:
-        del groups[group_id]
-        save_groups(groups)
-        bot.reply_to(msg, f"✅ GROUP REMOVED!\n👥 Group ID: {group_id}")
-    else:
-        bot.reply_to(msg, "❌ Group not found!")
-
-@bot.message_handler(commands=['allgroups'], func=lambda msg: msg.chat.type == "private")
-def all_groups(msg):
-    uid = str(msg.chat.id)
+    key = args[1]
     
-    if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
+    if key not in keys_data:
+        bot.reply_to(msg, "❌ Invalid key!")
         return
     
-    group_list = []
-    for group_id, info in groups.items():
-        group_list.append(f"👥 {group_id}\n   ⏱️ Max Time: {info['attack_time']}s")
+    key_info = keys_data[key]
     
-    if group_list:
-        bot.reply_to(msg, f"📋 ALL CONFIGURED GROUPS:\n\n" + "\n\n".join(group_list))
-    else:
-        bot.reply_to(msg, "📋 No groups configured yet!")
+    if key_info.get("used", False):
+        bot.reply_to(msg, "❌ Key already used by someone else!")
+        return
+    
+    if time.time() > key_info["expires_at"]:
+        bot.reply_to(msg, "❌ Key expired!")
+        del keys_data[key]
+        save_keys(keys_data)
+        return
+    
+    # Mark key as used by THIS USER
+    keys_data[key]["used"] = True
+    keys_data[key]["used_at"] = time.time()
+    keys_data[key]["used_by"] = uid
+    save_keys(keys_data)
+    
+    expiry_str = datetime.fromtimestamp(key_info['expires_at']).strftime('%d %b %Y, %I:%M %p')
+    
+    bot.reply_to(msg, f"✅ ACCESS GRANTED!\n👤 User: {uid}\n⏰ Duration: {format_duration(key_info['duration_value'], key_info['duration_unit'])}\n📅 Expires: {expiry_str}\n\nNow add this bot to any group and use /attack command!")
 
 @bot.message_handler(commands=['genkey'], func=lambda msg: msg.chat.type == "private")
 def genkey(msg):
@@ -492,7 +475,6 @@ def genkey(msg):
         return
     
     if uid not in ADMIN_ID and uid not in resellers:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Admin or Reseller only!", "error"))
         return
     
     args = msg.text.split()
@@ -530,7 +512,6 @@ def bulk(msg):
         return
     
     if uid not in ADMIN_ID and uid not in resellers:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Admin or Reseller only!", "error"))
         return
     
     args = msg.text.split()
@@ -581,7 +562,6 @@ def remove_key(msg):
         return
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     args = msg.text.split()
@@ -606,7 +586,6 @@ def mykeys(msg):
         return
     
     if uid not in ADMIN_ID and uid not in resellers:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Unauthorized!", "error"))
         return
     
     my_keys = []
@@ -625,7 +604,6 @@ def add_reseller(msg):
     uid = str(msg.chat.id)
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     args = msg.text.split()
@@ -651,7 +629,6 @@ def remove_reseller(msg):
     uid = str(msg.chat.id)
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     args = msg.text.split()
@@ -674,7 +651,6 @@ def set_max_concurrent(msg):
     uid = str(msg.chat.id)
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     args = msg.text.split()
@@ -703,7 +679,6 @@ def set_cooldown(msg):
     uid = str(msg.chat.id)
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     args = msg.text.split()
@@ -732,7 +707,6 @@ def broadcast(msg):
     uid = str(msg.chat.id)
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     if msg.reply_to_message:
@@ -740,7 +714,7 @@ def broadcast(msg):
         fail_count = 0
         caption = msg.text.split(maxsplit=1)[1] if len(msg.text.split(maxsplit=1)) > 1 else ""
         
-        # Get all users who have ever interacted
+        # Get all users who have ever redeemed a key
         all_users = set()
         for key, info in keys_data.items():
             if info.get("used_by"):
@@ -789,7 +763,6 @@ def stop_attack(msg):
     uid = str(msg.chat.id)
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     args = msg.text.split()
@@ -819,7 +792,6 @@ def all_users(msg):
     uid = str(msg.chat.id)
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     active_users = set()
@@ -841,7 +813,6 @@ def api_status(msg):
     uid = str(msg.chat.id)
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     try:
@@ -857,7 +828,6 @@ def maintenance(msg):
     uid = str(msg.chat.id)
     
     if uid not in ADMIN_ID:
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ ❌ Owner only!", "error"))
         return
     
     args = msg.text.split()
@@ -888,11 +858,6 @@ def help_private(msg):
     
     if uid in ADMIN_ID:
         content = f"""│ 👑 OWNER HELP
-│
-│ 👥 GROUPS:
-│   /addgroup ID TIME - Configure group
-│   /removegroup ID - Remove group
-│   /allgroups - List groups
 │
 │ 🔑 KEYS:
 │   /genkey 1d - Generate 1 key
@@ -930,47 +895,47 @@ def help_private(msg):
         bot.reply_to(msg, styled_msg("RESELLER HELP", content))
     
     else:
-        bot.reply_to(msg, "❌ This bot works ONLY in GROUPS!\n\nAdd this bot to a group and use /redeem KEY to get access.")
+        has_access = check_user_expiry(uid)
+        if has_access:
+            content = f"""│ 🔥 USER HELP
+│
+│ 📝 COMMANDS:
+│   /redeem KEY - Activate your key
+│   /start - Check your access status
+│
+│ 🔸 TO ATTACK:
+│   Add this bot to any group and use /attack command
+│
+│ 📅 {current_time}"""
+            bot.reply_to(msg, styled_msg("USER HELP", content))
+        else:
+            content = f"""│ 🔥 USER HELP│
+│ 📝 TO GET ACCESS:
+│   /redeem KEY - Activate your key
+│
+│ 🔸 AFTER REDEEM:
+│   Add this bot to any group and use /attack command
+│
+│ 📅 {current_time}"""
+            bot.reply_to(msg, styled_msg("USER HELP", content))
 
-# ========== GROUP CHAT COMMANDS (Only for users with key) ==========
+# ========== GROUP CHAT COMMANDS (Attack ONLY in groups) ==========
 @bot.message_handler(commands=['start'], func=lambda msg: msg.chat.type in ["group", "supergroup"])
 def start_group(msg):
     uid = str(msg.chat.id)
-    chat_id = str(msg.chat.id)
     current_time = format_ist_time(get_current_ist())
     
     if check_maintenance():
         bot.reply_to(msg, styled_msg("MAINTENANCE MODE", "│ 🔧 Bot is under maintenance!", "warning"))
         return
     
-    # Check if group is configured
-    if chat_id not in groups:
-        bot.reply_to(msg, styled_msg("GROUP NOT CONFIGURED", "│ ❌ This group is not configured!\n│ Contact owner to configure this group.", "error"))
-        return
-    
-    attack_time = groups[chat_id].get("attack_time", 60)
-    
-    # Check if user has redeemed a key
-    has_access = check_user_group_expiry(uid)
+    # Check if user has a valid key
+    has_access = check_user_expiry(uid)
     
     if has_access:
-        # Get expiry info
-        for key, info in keys_data.items():
-            if info.get("used_by") == uid and info.get("used") == True:
-                expiry = datetime.fromtimestamp(info["expires_at"]).strftime('%d %b %Y, %I:%M %p')
-                duration = format_duration(info['duration_value'], info['duration_unit'])
-                break
-        else:
-            expiry = "Unknown"
-            duration = "Unknown"
-        
-        content = f"""│ ✅ ACCESS ACTIVE
+        content = f"""│ ✅ GROUP ATTACK BOT
 │
-│ 👤 User: {uid}
-│ ⏰ Duration: {duration}
-│ 📅 Expires: {expiry}
-│
-│ ⚡ Max Attack Time: {attack_time}s
+│ ⚡ Max Attack Time: 300s
 │ 📅 {current_time}
 │
 │ 📝 COMMANDS:
@@ -982,92 +947,32 @@ def start_group(msg):
     else:
         content = f"""│ 🔑 NO ACCESS
 │
-│ You don't have active access in this group!
+│ You don't have active access!
 │
 │ 📝 To get access:
 │ 1. Get a key from owner/reseller
-│ 2. Use /redeem KEY
+│ 2. Use /redeem KEY in PRIVATE chat with bot
 │
-│ ⚡ Max Attack Time: {attack_time}s
-│ 📅 {current_time}
-│
-│ 📝 COMMANDS:
-│   /redeem KEY
-│   /help"""
+│ ⚡ Max Attack Time: 300s
+│ 📅 {current_time}"""
         bot.reply_to(msg, styled_msg("ACCESS REQUIRED", content, "warning"))
-
-@bot.message_handler(commands=['redeem'], func=lambda msg: msg.chat.type in ["group", "supergroup"])
-def redeem_group(msg):
-    uid = str(msg.chat.id)
-    chat_id = str(msg.chat.id)
-    
-    if check_maintenance():
-        bot.reply_to(msg, styled_msg("MAINTENANCE MODE", "│ 🔧 Bot is under maintenance!", "warning"))
-        return
-    
-    # Check if group is configured
-    if chat_id not in groups:
-        bot.reply_to(msg, styled_msg("GROUP NOT CONFIGURED", "│ ❌ This group is not configured!\n│ Contact owner to configure this group.", "error"))
-        return
-    
-    args = msg.text.split()
-    if len(args) != 2:
-        bot.reply_to(msg, "⚠️ Usage: /redeem KEY")
-        return
-    
-    key = args[1]
-    
-    if key not in keys_data:
-        bot.reply_to(msg, "❌ Invalid key!")
-        return
-    
-    key_info = keys_data[key]
-    
-    if key_info.get("used", False):
-        bot.reply_to(msg, "❌ Key already used by someone else!")
-        return
-    
-    if time.time() > key_info["expires_at"]:
-        bot.reply_to(msg, "❌ Key expired!")
-        del keys_data[key]
-        save_keys(keys_data)
-        return
-    
-    # Mark key as used by THIS USER
-    keys_data[key]["used"] = True
-    keys_data[key]["used_at"] = time.time()
-    keys_data[key]["used_by"] = uid
-    save_keys(keys_data)
-    
-    expiry_str = datetime.fromtimestamp(key_info['expires_at']).strftime('%d %b %Y, %I:%M %p')
-    attack_time = groups[chat_id].get("attack_time", 60)
-    
-    bot.reply_to(msg, f"✅ ACCESS GRANTED!\n👤 User: {uid}\n⏰ Duration: {format_duration(key_info['duration_value'], key_info['duration_unit'])}\n📅 Expires: {expiry_str}\n⚡ Max Attack Time: {attack_time}s\n\nNow you can attack using /attack command!")
 
 @bot.message_handler(commands=['attack'], func=lambda msg: msg.chat.type in ["group", "supergroup"])
 def attack_group(msg):
     uid = str(msg.chat.id)
-    chat_id = str(msg.chat.id)
     
     if check_maintenance():
         bot.reply_to(msg, styled_msg("MAINTENANCE MODE", "│ 🔧 Bot is under maintenance!", "warning"))
         return
     
-    # Check if group is configured
-    if chat_id not in groups:
-        bot.reply_to(msg, styled_msg("GROUP NOT CONFIGURED", "│ ❌ This group is not configured!\n│ Contact owner to configure this group.", "error"))
-        return
-    
-    max_time_limit = groups[chat_id].get("attack_time", 60)
-    
     # Check if user has access
-    if not check_user_group_expiry(uid):
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", f"│ 🔑 You don't have active access!\n│\n│ Use /redeem KEY to get access\n│\n│ ⚡ Max Attack Time: {max_time_limit}s", "warning"))
+    if not check_user_expiry(uid):
+        bot.reply_to(msg, styled_msg("ACCESS DENIED", f"│ 🔑 You don't have active access!\n│\n│ Use /redeem KEY in PRIVATE chat with bot\n│\n│ ⚡ Max Attack Time: 300s", "warning"))
         return
     
     args = msg.text.split()
     if len(args) != 4:
-        bot.reply_to(msg, f"❌ Usage: /attack IP PORT TIME\n📌 Example: /attack 20.4.57.28 17837 60\n⏱️ Max Time: {max_time_limit}s")
+        bot.reply_to(msg, f"❌ Usage: /attack IP PORT TIME\n📌 Example: /attack 20.4.57.28 17837 60\n⏱️ Max Time: 300s")
         return
     
     ip, port, duration = args[1], args[2], args[3]
@@ -1086,8 +991,8 @@ def attack_group(msg):
             bot.reply_to(msg, "❌ Port must be between 1 and 65535!")
             return
         duration = int(duration)
-        if duration < 10 or duration > max_time_limit:
-            bot.reply_to(msg, f"❌ Duration must be 10-{max_time_limit} seconds!")
+        if duration < 10 or duration > 300:
+            bot.reply_to(msg, f"❌ Duration must be 10-300 seconds!")
             return
     except:
         bot.reply_to(msg, "❌ Invalid port or time!")
@@ -1133,15 +1038,14 @@ def attack_group(msg):
 @bot.message_handler(commands=['status'], func=lambda msg: msg.chat.type in ["group", "supergroup"])
 def status_group(msg):
     uid = str(msg.chat.id)
-    chat_id = str(msg.chat.id)
     
     if check_maintenance():
         bot.reply_to(msg, styled_msg("MAINTENANCE MODE", "│ 🔧 Bot is under maintenance!", "warning"))
         return
     
     # Check if user has access
-    if not check_user_group_expiry(uid):
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ 🔑 You don't have active access!\n│ Use /redeem KEY to get access", "warning"))
+    if not check_user_expiry(uid):
+        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ 🔑 You don't have active access!\n│ Use /redeem KEY in PRIVATE chat with bot", "warning"))
         return
     
     now = time.time()
@@ -1175,8 +1079,8 @@ def cooldown_group(msg):
         return
     
     # Check if user has access
-    if not check_user_group_expiry(uid):
-        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ 🔑 You don't have active access!\n│ Use /redeem KEY to get access", "warning"))
+    if not check_user_expiry(uid):
+        bot.reply_to(msg, styled_msg("ACCESS DENIED", "│ 🔑 You don't have active access!\n│ Use /redeem KEY in PRIVATE chat with bot", "warning"))
         return
     
     bot.reply_to(msg, "✅ No cooldown! You can attack anytime.")
@@ -1184,27 +1088,20 @@ def cooldown_group(msg):
 @bot.message_handler(commands=['help'], func=lambda msg: msg.chat.type in ["group", "supergroup"])
 def help_group(msg):
     uid = str(msg.chat.id)
-    chat_id = str(msg.chat.id)
     current_time = format_ist_time(get_current_ist())
     
     if check_maintenance():
         bot.reply_to(msg, styled_msg("MAINTENANCE MODE", "│ 🔧 Bot is under maintenance!", "warning"))
         return
     
-    if chat_id not in groups:
-        bot.reply_to(msg, styled_msg("GROUP NOT CONFIGURED", "│ ❌ This group is not configured!\n│ Contact owner to configure this group.", "error"))
-        return
-    
-    max_time = groups[chat_id].get("attack_time", 60)
-    has_access = check_user_group_expiry(uid)
+    has_access = check_user_expiry(uid)
     
     if has_access:
         content = f"""│ 📝 GROUP HELP
 │
-│ /attack IP PORT TIME - Launch attack (Max {max_time}s)
+│ /attack IP PORT TIME - Launch attack (Max 300s)
 │ /status - Check attack slots
 │ /cooldown - Check cooldown
-│ /start - Show your access info
 │ /help - This menu
 │
 │ 📅 {current_time}"""
@@ -1212,17 +1109,23 @@ def help_group(msg):
     else:
         content = f"""│ 📝 GROUP HELP
 │
-│ /redeem KEY - Get access to attack
-│ /help - This menu
+│ You need access to attack in this group!
 │
-│ ⚡ Max Attack Time: {max_time}s
+│ /redeem KEY - Use in PRIVATE chat with bot
+│
+│ ⚡ Max Attack Time: 300s
 │ 📅 {current_time}"""
         bot.reply_to(msg, styled_msg("HELP", content))
 
-# ========== FALLBACK FOR ANY OTHER MESSAGES ==========
+# ========== IGNORE REDEEM IN GROUPS (not allowed) ==========
+@bot.message_handler(commands=['redeem'], func=lambda msg: msg.chat.type in ["group", "supergroup"])
+def redeem_not_allowed(msg):
+    bot.reply_to(msg, "❌ /redeem command only works in PRIVATE chat with bot!\n\nPlease use /redeem KEY in private message.")
+
+# ========== IGNORE ALL OTHER MESSAGES ==========
 @bot.message_handler(func=lambda msg: True)
-def fallback(msg):
-    # Ignore all other messages
+def ignore_all(msg):
+    # Ignore all other messages - bot will not reply
     pass
 
 # ========== START BOT ==========
@@ -1233,7 +1136,6 @@ print(f"💎 Resellers: {len(resellers)}")
 print(f"⚡ Global Concurrent: {MAX_CONCURRENT}")
 print(f"⏳ Cooldown: {COOLDOWN_TIME}s")
 print(f"🚫 Blocked Ports: {BLOCKED_PORTS}")
-print(f"👥 Configured Groups: {len(groups)}")
 print(f"📅 Server Time: {format_ist_time(get_current_ist())}")
 print("=" * 50)
 
