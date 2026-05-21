@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 executor = ThreadPoolExecutor(max_workers=20)
 
 # =============== MONGODB ===============
-MONGO_URI = "mongodb+srv://mohitrao83076_db_user:LugF1xwlenkWRE1F@monster.ydmmckl.mongodb.net/?retryWrites=true&w=majority&appName=MONSTER"
+MONGO_URI = "mongodb+srv://MONSTER:icZst6akasi2Ur8J@multi.r4tfqyq.mongodb.net/?appName=MULTI"
 
 client = MongoClient(MONGO_URI, 
                      serverSelectionTimeoutMS=5000,
