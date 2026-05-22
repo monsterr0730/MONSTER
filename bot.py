@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 executor = ThreadPoolExecutor(max_workers=30)
 
 # =============== MONGODB ===============
-MONGO_URI = "mongodb+srv://mohitrao83076_db_user:LugF1xwlenkWRE1F@monster.ydmmckl.mongodb.net/?retryWrites=true&w=majority&appName=MONSTER"
+MONGO_URI = "mongodb+srv://MONSTER:icZst6akasi2Ur8J@multi.r4tfqyq.mongodb.net/?appName=MULTI"
 
 client = MongoClient(MONGO_URI, 
                      serverSelectionTimeoutMS=5000,
@@ -49,7 +49,7 @@ transactions_collection.create_index("user_id")
 print("✅ Collections Ready!")
 
 # =============== CONFIGURATION ===============
-BOT_TOKEN = "8032697667:AAEjAKUC9rWQQrDYI_aXdp02HXvLq_qn7Gk"
+BOT_TOKEN = "8910991610:AAGXfG--rTl9iZZ8FS8ce8HnQhQQUqP1CgY"
 
 # Main Owners
 OWNER_IDS = [7192516189, 8245008546]
