@@ -49,7 +49,7 @@ transactions_collection.create_index("user_id")
 print("✅ Collections Ready!")
 
 # =============== CONFIGURATION ===============
-BOT_TOKEN = "8910991610:AAGXfG--rTl9iZZ8FS8ce8HnQhQQUqP1CgY"
+BOT_TOKEN = "8032697667:AAHiYworGGIqSp4W6WsBNWUqAd784kd3aHk"
 
 # Main Owners
 OWNER_IDS = [7192516189, 8245008546]
