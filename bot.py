@@ -1,1212 +1,484 @@
-#!/usr/bin/env python3
-import telebot
-import os
+import logging
 import json
-import time
-import random
-import string
-import threading
-from datetime import datetime, timedelta
-from pymongo import MongoClient
-from functools import lru_cache
-from concurrent.futures import ThreadPoolExecutor
+import os
+import asyncio
+import re
+from datetime import datetime
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (
+    ApplicationBuilder, ContextTypes, MessageHandler,
+    CommandHandler, filters, CallbackQueryHandler
+)
 
-# =============== THREAD POOL ===============
-executor = ThreadPoolExecutor(max_workers=30)
+# ============================================================
+# ⚙️ YAHAN APNI DETAILS DALEIN
+# ============================================================
+TOKEN = "9006733819:AAERgPBQ76y8bhP0xuzUWJw2mF9KoQxLsG0"          # ← BotFather se NAYA token yahan paste karein
+ADMIN_ID = 7192516189              # aapki ID (yeh sahi hai)
+BOT_NAME = "My Assistant Bot"
+# ============================================================
 
-# =============== MONGODB ===============
-MONGO_URI = "mongodb+srv://MONSTER:icZst6akasi2Ur8J@multi.r4tfqyq.mongodb.net/?appName=MULTI"
+DATA_FILE = "replies.json"
+USERS_FILE = "users.json"
+STATS_FILE = "stats.json"
+BANNED_FILE = "banned.json"
 
-client = MongoClient(MONGO_URI, 
-                     serverSelectionTimeoutMS=5000,
-                     connectTimeoutMS=5000,
-                     socketTimeoutMS=5000,
-                     maxPoolSize=150,
-                     minPoolSize=30)
-
-try:
-    client.admin.command('ping')
-    print("✅ MongoDB Connected!")
-except Exception as e:
-    print(f"❌ MongoDB Connection Failed: {e}")
-    exit(1)
-
-db = client["reseller_bot"]
-
-# Collections
-users_collection = db["users"]
-keys_collection = db["keys"]
-sold_collection = db["sold"]
-transactions_collection = db["transactions"]
-
-# Indexes
-users_collection.create_index("_id")
-users_collection.create_index("is_reseller")
-keys_collection.create_index([("loader", 1), ("duration", 1), ("used", 1)])
-sold_collection.create_index([("loader", 1), ("duration", 1)])
-transactions_collection.create_index("user_id")
-
-print("✅ Collections Ready!")
-
-# =============== CONFIGURATION ===============
-BOT_TOKEN = "8032697667:AAHiYworGGIqSp4W6WsBNWUqAd784kd3aHk"
-
-# Main Owners
-OWNER_IDS = [7192516189, 8245008546]
-
-# 9 LOADERS with fancy names
-LOADERS = {
-    "1": {"name": "𝗭𝗧𝗥𝗫 𝗟𝗢𝗔𝗗𝗘𝗥", "emoji": "⚡", "color": "🔴"},
-    "2": {"name": "𝗞𝗜𝗡𝗚 𝗖𝗛𝗘𝗔𝗧", "emoji": "👑", "color": "🟡"},
-    "3": {"name": "𝗣𝗛𝗔𝗡𝗧𝗢𝗠 𝗦𝗘𝗥𝗩𝗘𝗥", "emoji": "👻", "color": "🔵"},
-    "4": {"name": "𝗧𝗪𝗢𝟵𝟱 𝗟𝗢𝗔𝗗𝗘𝗥", "emoji": "🔥", "color": "🟠"},
-    "5": {"name": "𝗞𝗜𝗡𝗚 𝗔𝗡𝗗𝗥𝗢𝗜𝗗", "emoji": "🤖", "color": "🟢"},
-    "6": {"name": "𝗕𝗛𝗔𝗚𝗔𝗪𝗔 𝗟𝗢𝗔𝗗𝗘𝗥", "emoji": "🟠", "color": "🟧"},
-    "7": {"name": "𝗫𝗦𝗜𝗟𝗘𝗡𝗧", "emoji": "🔇", "color": "⚪"},
-    "8": {"name": "𝗗𝗘𝗙𝗜𝗡𝗘", "emoji": "📐", "color": "🟣"},
-    "9": {"name": "𝗫𝗦𝗜𝗟𝗘𝗡𝗧 𝗠𝗢𝗗", "emoji": "🎭", "color": "🌈"}
-}
-
-# Prices for each loader (same prices for all)
-KEY_PRICES_BASE = {
-    "2h": {"price": 10, "display": "𝟮 𝗛𝗼𝘂𝗿𝘀", "hours": 2},
-    "5h": {"price": 20, "display": "𝟱 𝗛𝗼𝘂𝗿𝘀", "hours": 5},
-    "12h": {"price": 35, "display": "𝟭𝟮 𝗛𝗼𝘂𝗿𝘀", "hours": 12},
-    "1d": {"price": 70, "display": "𝟭 𝗗𝗮𝘆", "hours": 24},
-    "3d": {"price": 175, "display": "𝟯 𝗗𝗮𝘆𝘀", "hours": 72},
-    "7d": {"price": 270, "display": "𝟳 𝗗𝗮𝘆𝘀", "hours": 168},
-    "15d": {"price": 500, "display": "𝟭𝟱 𝗗𝗮𝘆𝘀", "hours": 360},
-    "30d": {"price": 980, "display": "𝟯𝟬 𝗗𝗮𝘆𝘀", "hours": 720},
-    "60d": {"price": 1820, "display": "𝟲𝟬 𝗗𝗮𝘆𝘀", "hours": 1440}
-}
-
-# Create price dict for each loader
-KEY_PRICES = {}
-for loader_id in LOADERS:
-    KEY_PRICES[loader_id] = KEY_PRICES_BASE.copy()
-
-DURATIONS = ["2h", "5h", "12h", "1d", "3d", "7d", "15d", "30d", "60d"]
-
-# Cache for stock
-stock_cache = {}
-stock_cache_time = 0
-stock_cache_lock = threading.Lock()
-
-# Folders
-KEYS_FOLDER = "keys"
-SOLD_FOLDER = "sold_logs"
-
-for folder in [KEYS_FOLDER, SOLD_FOLDER]:
-    os.makedirs(folder, exist_ok=True)
-
-for loader_id in LOADERS:
-    for dur in DURATIONS:
-        os.makedirs(os.path.join(KEYS_FOLDER, loader_id, dur), exist_ok=True)
-        os.makedirs(os.path.join(SOLD_FOLDER, loader_id, dur), exist_ok=True)
-
-bot = telebot.TeleBot(BOT_TOKEN, num_threads=100)
-
-# =============== HELPER FUNCTIONS ===============
-
-def is_owner(user_id):
-    return int(user_id) in OWNER_IDS
-
-def is_reseller(user_id):
-    try:
-        user = users_collection.find_one({"_id": str(user_id)})
-        if not user:
-            return False
-        return user.get("is_reseller", False)
-    except:
-        return False
-
-def get_user_balance(user_id):
-    try:
-        if is_reseller(str(user_id)) or is_owner(user_id):
-            return float('inf')
-        
-        user = users_collection.find_one({"_id": str(user_id)})
-        if not user:
-            user_data = {
-                "_id": str(user_id),
-                "balance": 0,
-                "total_spent": 0,
-                "keys": [],
-                "is_reseller": False,
-                "created_at": datetime.now().isoformat()
-            }
-            users_collection.insert_one(user_data)
-            return 0
-        return user.get("balance", 0)
-    except Exception as e:
-        print(f"Error: {e}")
-        return 0
-
-def update_user_balance(user_id, amount, reason, admin_id=None):
-    try:
-        user_id = str(user_id)
-        
-        if is_reseller(user_id) or is_owner(user_id):
-            return float('inf')
-        
-        user = users_collection.find_one({"_id": user_id})
-        
-        if not user:
-            new_balance = amount if amount > 0 else 0
-            user_data = {
-                "_id": user_id,
-                "balance": new_balance,
-                "total_spent": 0 if amount > 0 else abs(amount),
-                "keys": [],
-                "is_reseller": False,
-                "created_at": datetime.now().isoformat(),
-                "transactions": [{
-                    "amount": amount,
-                    "reason": reason,
-                    "time": datetime.now().isoformat(),
-                    "admin_id": str(admin_id) if admin_id else None
-                }]
-            }
-            users_collection.insert_one(user_data)
-            return new_balance
-        
-        current_balance = user.get("balance", 0)
-        new_balance = current_balance + amount
-        
-        if new_balance < 0:
-            return current_balance
-        
-        users_collection.update_one(
-            {"_id": user_id},
-            {
-                "$set": {
-                    "balance": new_balance,
-                    "total_spent": user.get("total_spent", 0) + (abs(amount) if amount < 0 else 0)
-                },
-                "$push": {
-                    "transactions": {
-                        "amount": amount,
-                        "reason": reason,
-                        "time": datetime.now().isoformat(),
-                        "admin_id": str(admin_id) if admin_id else None
-                    }
-                }
-            }
-        )
-        
-        transactions_collection.insert_one({
-            "user_id": user_id,
-            "amount": amount,
-            "reason": reason,
-            "time": datetime.now().isoformat(),
-            "admin_id": str(admin_id) if admin_id else None
-        })
-        
-        return new_balance
-        
-    except Exception as e:
-        print(f"Error: {e}")
-        return 0
-
-def get_cached_stock(loader_id=None):
-    global stock_cache, stock_cache_time
-    
-    with stock_cache_lock:
-        current_time = time.time()
-        if current_time - stock_cache_time > 30:
-            try:
-                stock_cache = {}
-                for lid in LOADERS:
-                    stock_cache[lid] = {dur: 0 for dur in DURATIONS}
-                    for dur in DURATIONS:
-                        count = keys_collection.count_documents({
-                            "loader": lid, 
-                            "duration": dur, 
-                            "used": False
-                        })
-                        stock_cache[lid][dur] = count
-                stock_cache_time = current_time
-            except Exception as e:
-                print(f"Cache error: {e}")
-        
-        if loader_id:
-            return stock_cache.get(loader_id, {dur: 0 for dur in DURATIONS})
-        return stock_cache
-
-def get_and_delete_key(loader_id, duration):
-    try:
-        key_doc = keys_collection.find_one_and_update(
-            {"loader": loader_id, "duration": duration, "used": False},
-            {"$set": {
-                "used": True,
-                "used_at": datetime.now().isoformat()
-            }},
-            sort=[("added_at", 1)]
-        )
-        
-        if not key_doc:
-            return None
-        
-        key = key_doc["key"]
-        
-        sold_collection.insert_one({
-            "key": key,
-            "loader": loader_id,
-            "loader_name": LOADERS[loader_id]["name"],
-            "duration": duration,
-            "sold_at": datetime.now().isoformat(),
-            "price": KEY_PRICES[loader_id][duration]["price"]
-        })
-        
-        # Clear cache
-        global stock_cache_time
-        stock_cache_time = 0
-        
-        return key
-        
-    except Exception as e:
-        print(f"Error: {e}")
-        return None
-
-def add_key_to_user(user_id, loader_id, key, duration):
-    try:
-        expiry = datetime.now() + timedelta(hours=KEY_PRICES[loader_id][duration]["hours"])
-        users_collection.update_one(
-            {"_id": str(user_id)},
-            {"$push": {"keys": {
-                "loader": loader_id,
-                "loader_name": LOADERS[loader_id]["name"],
-                "key": key,
-                "duration": duration,
-                "display": KEY_PRICES[loader_id][duration]["display"],
-                "purchased_at": datetime.now().isoformat(),
-                "expires_at": expiry.isoformat(),
-                "status": "active"
-            }}}
-        )
-        return True
-    except Exception as e:
-        print(f"Error: {e}")
-        return False
-
-def upload_keys_to_db(loader_id, duration, keys_list):
-    try:
-        keys_to_insert = []
-        for key in keys_list:
-            key = key.strip()
-            if key:
-                keys_to_insert.append({
-                    "key": key,
-                    "loader": loader_id,
-                    "loader_name": LOADERS[loader_id]["name"],
-                    "duration": duration,
-                    "added_at": datetime.now().isoformat(),
-                    "used": False
-                })
-        
-        if keys_to_insert:
-            keys_collection.insert_many(keys_to_insert, ordered=False)
-            
-            # Save to folder backup
-            folder_path = os.path.join(KEYS_FOLDER, loader_id, duration)
-            for key in keys_list:
-                if key:
-                    key_file = os.path.join(folder_path, f"{key}.txt")
-                    with open(key_file, "w") as f:
-                        f.write(key)
-            
-            # Clear cache
-            global stock_cache_time
-            stock_cache_time = 0
-        
-        return len(keys_to_insert)
-    except Exception as e:
-        print(f"Error: {e}")
-        return 0
-
-def make_reseller(user_id, created_by=None):
-    try:
-        users_collection.update_one(
-            {"_id": str(user_id)},
-            {"$set": {
-                "is_reseller": True,
-                "balance": float('inf'),
-                "created_by": str(created_by) if created_by else None
-            }},
-            upsert=True
-        )
-        return True
-    except Exception as e:
-        print(f"Error: {e}")
-        return False
-
-def sync_keys_from_mongodb():
-    print("🔄 Syncing keys from MongoDB...")
-    try:
-        # Clear folders
-        for loader_id in LOADERS:
-            for dur in DURATIONS:
-                folder = os.path.join(KEYS_FOLDER, loader_id, dur)
-                if os.path.exists(folder):
-                    for f in os.listdir(folder):
-                        os.remove(os.path.join(folder, f))
-        
-        # Get all unused keys
-        unused_keys = keys_collection.find({"used": False})
-        count = 0
-        
-        for key_data in unused_keys:
-            loader_id = key_data["loader"]
-            duration = key_data["duration"]
-            key = key_data["key"]
-            folder = os.path.join(KEYS_FOLDER, loader_id, duration)
-            os.makedirs(folder, exist_ok=True)
-            key_file = os.path.join(folder, f"{key}.txt")
-            with open(key_file, "w") as f:
-                f.write(key)
-            count += 1
-        
-        print(f"✅ Synced {count} keys")
-        return count
-    except Exception as e:
-        print(f"Error: {e}")
-        return 0
-
-# =============== BOT COMMANDS ===============
-
-@bot.message_handler(commands=['start'])
-def start(m):
-    uid = str(m.chat.id)
-    
-    def handle_start():
+# ---------- Load/Save ----------
+def load_json(path, default):
+    if os.path.exists(path):
         try:
-            balance = get_user_balance(uid)
-            is_reseller_user = is_reseller(uid)
-            
-            if balance <= 0 and not is_reseller_user and not is_owner(uid):
-                bot.send_message(m.chat.id, 
-                    f"❌ **𝗔𝗖𝗖𝗘𝗦𝗦 𝗗𝗘𝗡𝗜𝗘𝗗** ❌\n\n"
-                    f"━━━━━━━━━━━━━━━━━━━\n"
-                    f"💢 𝗬𝗼𝘂 𝗱𝗼𝗻'𝘁 𝗵𝗮𝘃𝗲 𝗮𝗻𝘆 𝗯𝗮𝗹𝗮𝗻𝗰𝗲\n"
-                    f"━━━━━━━━━━━━━━━━━━━\n\n"
-                    f"📞 𝗖𝗼𝗻𝘁𝗮𝗰𝘁 𝗮𝗱𝗺𝗶𝗻 𝘁𝗼 𝗮𝗱𝗱 𝗯𝗮𝗹𝗮𝗻𝗰𝗲", 
-                    parse_mode="Markdown")
-                return
-            
-            # Create loader selection keyboard - 3 rows of 3 buttons each
-            keyboard = []
-            row = []
-            for i, (loader_id, loader_info) in enumerate(LOADERS.items(), 1):
-                btn_text = f"{loader_info['emoji']} {loader_info['name']}"
-                row.append(telebot.types.InlineKeyboardButton(btn_text, callback_data=f"loader_{loader_id}"))
-                if i % 3 == 0:
-                    keyboard.append(row)
-                    row = []
-            if row:
-                keyboard.append(row)
-            
-            # Action buttons
-            keyboard.append([
-                telebot.types.InlineKeyboardButton("💰 𝗕𝗔𝗟𝗔𝗡𝗖𝗘", callback_data="my_balance"),
-                telebot.types.InlineKeyboardButton("🔑 𝗠𝗬 𝗞𝗘𝗬𝗦", callback_data="my_keys")
-            ])
-            
-            if is_owner(uid) or is_reseller_user:
-                keyboard.append([telebot.types.InlineKeyboardButton("👑 𝗔𝗗𝗠𝗜𝗡 𝗣𝗔𝗡𝗘𝗟", callback_data="admin_panel")])
-            
-            reply_markup = telebot.types.InlineKeyboardMarkup(keyboard)
-            
-            balance_text = "𝗨𝗡𝗟𝗜𝗠𝗜𝗧𝗘𝗗 💰" if balance == float('inf') else f"₹{balance}"
-            
-            msg = (
-                f"✨ **𝗠𝗨𝗟𝗧𝗜 𝗖𝗛𝗘𝗔𝗧 𝗟𝗢𝗔𝗗𝗘𝗥𝗦** ✨\n\n"
-                f"━━━━━━━━━━━━━━━━━━━\n"
-                f"💎 **𝗬𝗢𝗨𝗥 𝗕𝗔𝗟𝗔𝗡𝗖𝗘** : `{balance_text}`\n"
-                f"━━━━━━━━━━━━━━━━━━━\n\n"
-                f"🎯 **𝗦𝗘𝗟𝗘𝗖𝗧 𝗬𝗢𝗨𝗥 𝗟𝗢𝗔𝗗𝗘𝗥**\n\n"
-                f"⚡ 𝗭𝗧𝗥𝗫 𝗟𝗢𝗔𝗗𝗘𝗥 | 👑 𝗞𝗜𝗡𝗚 𝗖𝗛𝗘𝗔𝗧\n"
-                f"👻 𝗣𝗛𝗔𝗡𝗧𝗢𝗠 𝗦𝗘𝗥𝗩𝗘𝗥 | 🔥 𝗧𝗪𝗢𝟵𝟱 𝗟𝗢𝗔𝗗𝗘𝗥\n"
-                f"🤖 𝗞𝗜𝗡𝗚 𝗔𝗡𝗗𝗥𝗢𝗜𝗗 | 🟠 𝗕𝗛𝗔𝗚𝗔𝗪𝗔 𝗟𝗢𝗔𝗗𝗘𝗥\n"
-                f"🔇 𝗫𝗦𝗜𝗟𝗘𝗡𝗧 | 📐 𝗗𝗘𝗙𝗜𝗡𝗘 | 🎭 𝗫𝗦𝗜𝗟𝗘𝗡𝗧 𝗠𝗢𝗗\n\n"
-                f"⬇️ **𝗖𝗟𝗜𝗖𝗞 𝗢𝗡 𝗬𝗢𝗨𝗥 𝗟𝗢𝗔𝗗𝗘𝗥** ⬇️"
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return default
+    return default
+
+def save_json(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+# ---------- Default Data ----------
+DATA = load_json(DATA_FILE, {
+    "replies": {
+        "qr": "Yeh raha QR code 👇\nhttps://t.me/aapka_channel/12",
+        "price": "Price list 👇\nhttps://t.me/aapka_channel/13",
+        "feature": "Features 👇\nhttps://t.me/aapka_channel/14",
+    },
+    "offline_msg": "Main abhi offline hoon. Aap message chhod dein, main wapas aakar reply karunga.",
+    "offline_spam_count": 3,
+    "offline_spam_delay": 3,
+    "status": "online",
+    "welcome_msg": "Namaste! Main aapka assistant hoon. Kaise madad kar sakta hoon?",
+    "welcome_enabled": True,
+    "auto_reply_enabled": True,
+    "maintenance_msg": "🔧 Bot maintenance mode mein hai. Thodi der baad try karein.",
+    "maintenance": False,
+    "buttons": {},
+    "scheduled": [],
+    "forward_to_admin": True
+})
+
+USERS = load_json(USERS_FILE, [])
+STATS = load_json(STATS_FILE, {"total_messages": 0, "started_at": str(datetime.now())})
+BANNED = load_json(BANNED_FILE, [])
+
+def is_admin(update: Update):
+    return update.effective_user.id == ADMIN_ID
+
+# ---------- /start ----------
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id in BANNED:
+        await update.message.reply_text("⛔ Aapko ban kar diya gaya hai.")
+        return
+    if user_id not in USERS:
+        USERS.append(user_id)
+        save_json(USERS_FILE, USERS)
+    if is_admin(update):
+        await update.message.reply_text(
+            "🤖 *MEGA ADMIN PANEL*\n\n"
+            "📌 *Replies:* /add /del /list /clearall\n"
+            "🔴 *Mode:* /offline /online /maintenance /setwelcome\n"
+            "📢 *Broadcast:* /broadcast /broadcast_photo /schedule /scheduled\n"
+            "👥 *Users:* /users /ban /unban /banned\n"
+            "📊 *Stats:* /stats /export\n"
+            "🔘 *Buttons:* /addbutton /delbutton\n"
+            "⚙️ *Settings:* /setoffline_msg /setspam /toggle /help\n\n"
+            "💡 Har command ke baad format bataya jayega.",
+            parse_mode="Markdown"
+        )
+    else:
+        if DATA.get("welcome_enabled", True):
+            await update.message.reply_text(DATA.get("welcome_msg", "Namaste!"))
+
+# ---------- /help ----------
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    await update.message.reply_text(
+        "📖 *COMMANDS GUIDE*\n\n"
+        "*Replies:*\n"
+        "`/add keyword | reply`\n"
+        "`/del keyword`\n"
+        "`/list`\n"
+        "`/clearall`\n\n"
+        "*Mode:*\n"
+        "`/offline` / `/online`\n"
+        "`/maintenance`\n"
+        "`/setwelcome text`\n"
+        "`/toggle welcome` / `/toggle autoreply` / `/toggle forward`\n\n"
+        "*Broadcast:*\n"
+        "`/broadcast text`\n"
+        "`/broadcast_photo caption`\n"
+        "`/schedule YYYY-MM-DD HH:MM text`\n"
+        "`/scheduled`\n\n"
+        "*Users:*\n"
+        "`/users` / `/ban id` / `/unban id` / `/banned`\n\n"
+        "*Stats:*\n"
+        "`/stats` / `/export`\n\n"
+        "*Buttons:*\n"
+        "`/addbutton keyword | Label1, Label2`\n"
+        "`/delbutton keyword`\n\n"
+        "*Settings:*\n"
+        "`/setoffline_msg text`\n"
+        "`/setspam 3 3`",
+        parse_mode="Markdown"
+    )
+
+# ---------- Replies ----------
+async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    text = update.message.text.partition(" ")[2]
+    if "|" not in text:
+        await update.message.reply_text("Format: /add keyword | reply"); return
+    keyword, reply = text.split("|", 1)
+    DATA["replies"][keyword.strip().lower()] = reply.strip()
+    save_json(DATA_FILE, DATA)
+    await update.message.reply_text(f"✅ '{keyword.strip()}' add ho gaya.")
+
+async def cmd_del(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    keyword = update.message.text.partition(" ")[2].strip().lower()
+    if keyword in DATA["replies"]:
+        del DATA["replies"][keyword]
+        save_json(DATA_FILE, DATA)
+        await update.message.reply_text(f"🗑 '{keyword}' delete ho gaya.")
+    else:
+        await update.message.reply_text("❌ Nahi mila.")
+
+async def cmd_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    if not DATA["replies"]:
+        await update.message.reply_text("Koi reply nahi hai."); return
+    lines = ["📋 *Saved Replies:*\n"]
+    for k, v in DATA["replies"].items():
+        lines.append(f"• `{k}` → {v[:60]}")
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+async def cmd_clearall(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    DATA["replies"] = {}
+    save_json(DATA_FILE, DATA)
+    await update.message.reply_text("🗑 Sab replies delete ho gaye.")
+
+# ---------- Mode ----------
+async def cmd_offline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    DATA["status"] = "offline"; save_json(DATA_FILE, DATA)
+    await update.message.reply_text("🔴 Bot OFFLINE mode mein hai.")
+
+async def cmd_online(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    DATA["status"] = "online"; DATA["maintenance"] = False
+    save_json(DATA_FILE, DATA)
+    await update.message.reply_text("🟢 Bot ONLINE mode mein hai.")
+
+async def cmd_maintenance(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    DATA["maintenance"] = not DATA.get("maintenance", False)
+    save_json(DATA_FILE, DATA)
+    await update.message.reply_text(f"Maintenance: {'ON 🔧' if DATA['maintenance'] else 'OFF ✅'}")
+
+async def cmd_setwelcome(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    msg = update.message.text.partition(" ")[2].strip()
+    if not msg:
+        await update.message.reply_text("Format: /setwelcome text"); return
+    DATA["welcome_msg"] = msg; save_json(DATA_FILE, DATA)
+    await update.message.reply_text("✅ Welcome message set.")
+
+async def cmd_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    what = update.message.text.partition(" ")[2].strip().lower()
+    if what == "welcome":
+        DATA["welcome_enabled"] = not DATA.get("welcome_enabled", True)
+        save_json(DATA_FILE, DATA)
+        await update.message.reply_text(f"Welcome: {'ON' if DATA['welcome_enabled'] else 'OFF'}")
+    elif what == "autoreply":
+        DATA["auto_reply_enabled"] = not DATA.get("auto_reply_enabled", True)
+        save_json(DATA_FILE, DATA)
+        await update.message.reply_text(f"Auto reply: {'ON' if DATA['auto_reply_enabled'] else 'OFF'}")
+    elif what == "forward":
+        DATA["forward_to_admin"] = not DATA.get("forward_to_admin", True)
+        save_json(DATA_FILE, DATA)
+        await update.message.reply_text(f"Forward: {'ON' if DATA['forward_to_admin'] else 'OFF'}")
+    else:
+        await update.message.reply_text("Options: welcome, autoreply, forward")
+
+async def cmd_setoffline_msg(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    msg = update.message.text.partition(" ")[2].strip()
+    if not msg:
+        await update.message.reply_text("Format: /setoffline_msg text"); return
+    DATA["offline_msg"] = msg; save_json(DATA_FILE, DATA)
+    await update.message.reply_text("✅ Offline message set.")
+
+async def cmd_setspam(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    parts = update.message.text.split()
+    if len(parts) != 3:
+        await update.message.reply_text("Format: /setspam count delay"); return
+    try:
+        DATA["offline_spam_count"] = int(parts[1])
+        DATA["offline_spam_delay"] = int(parts[2])
+        save_json(DATA_FILE, DATA)
+        await update.message.reply_text(f"✅ Spam: {parts[1]} baar, {parts[2]} sec gap.")
+    except ValueError:
+        await update.message.reply_text("❌ Sirf numbers dalein.")
+
+# ---------- Broadcast ----------
+async def cmd_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    msg = update.message.text.partition(" ")[2].strip()
+    if not msg:
+        await update.message.reply_text("Format: /broadcast message"); return
+    if not USERS:
+        await update.message.reply_text("❌ Koi user nahi."); return
+    status = await update.message.reply_text(f"📤 Bhej raha hoon... ({len(USERS)} users)")
+    sent, failed = 0, 0
+    for uid in USERS:
+        if uid in BANNED: continue
+        try:
+            await context.bot.send_message(chat_id=uid, text=msg)
+            sent += 1; await asyncio.sleep(0.05)
+        except Exception:
+            failed += 1
+    await status.edit_text(f"✅ Done!\n📨 Bheja: {sent}\n❌ Fail: {failed}\n👥 Total: {len(USERS)}")
+
+async def cmd_broadcast_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    if not update.message.reply_to_message or not update.message.reply_to_message.photo:
+        await update.message.reply_text("Photo ko reply karke: /broadcast_photo caption"); return
+    caption = update.message.text.partition(" ")[2].strip()
+    photo_id = update.message.reply_to_message.photo[-1].file_id
+    if not USERS:
+        await update.message.reply_text("❌ Koi user nahi."); return
+    sent, failed = 0, 0
+    for uid in USERS:
+        if uid in BANNED: continue
+        try:
+            await context.bot.send_photo(chat_id=uid, photo=photo_id, caption=caption)
+            sent += 1; await asyncio.sleep(0.05)
+        except Exception:
+            failed += 1
+    await update.message.reply_text(f"✅ Photo broadcast: {sent} sent, {failed} failed")
+
+async def cmd_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    text = update.message.text.partition(" ")[2]
+    parts = text.split(" ", 2)
+    if len(parts) < 3:
+        await update.message.reply_text("Format: /schedule YYYY-MM-DD HH:MM message"); return
+    try:
+        dt = datetime.strptime(f"{parts[0]} {parts[1]}", "%Y-%m-%d %H:%M")
+    except ValueError:
+        await update.message.reply_text("❌ Date galat. Example: 2025-12-31 18:30"); return
+    DATA["scheduled"].append({"time": dt.isoformat(), "msg": parts[2]})
+    save_json(DATA_FILE, DATA)
+    await update.message.reply_text(f"⏰ Scheduled: {dt.strftime('%d-%m-%Y %H:%M')}")
+
+async def cmd_scheduled(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    if not DATA["scheduled"]:
+        await update.message.reply_text("Koi scheduled nahi."); return
+    lines = ["⏰ *Scheduled:*\n"]
+    for i, s in enumerate(DATA["scheduled"]):
+        t = datetime.fromisoformat(s["time"]).strftime("%d-%m-%Y %H:%M")
+        lines.append(f"{i+1}. {t} → {s['msg'][:50]}")
+    await update.message.reply_text("\n".join(lines), parse_mode="Markdown")
+
+# ---------- Users ----------
+async def cmd_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    await update.message.reply_text(f"👥 Users: {len(USERS)}\n⛔ Banned: {len(BANNED)}")
+
+async def cmd_ban(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    try:
+        uid = int(update.message.text.partition(" ")[2].strip())
+    except ValueError:
+        await update.message.reply_text("Format: /ban user_id"); return
+    if uid not in BANNED:
+        BANNED.append(uid); save_json(BANNED_FILE, BANNED)
+        await update.message.reply_text(f"⛔ {uid} banned.")
+    else:
+        await update.message.reply_text("Already banned.")
+
+async def cmd_unban(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    try:
+        uid = int(update.message.text.partition(" ")[2].strip())
+    except ValueError:
+        await update.message.reply_text("Format: /unban user_id"); return
+    if uid in BANNED:
+        BANNED.remove(uid); save_json(BANNED_FILE, BANNED)
+        await update.message.reply_text(f"✅ {uid} unbanned.")
+    else:
+        await update.message.reply_text("Not banned.")
+
+async def cmd_banned(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    if not BANNED:
+        await update.message.reply_text("Koi banned nahi."); return
+    await update.message.reply_text("⛔ *Banned:*\n" + "\n".join(str(u) for u in BANNED), parse_mode="Markdown")
+
+# ---------- Stats ----------
+async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    await update.message.reply_text(
+        f"📊 *Stats*\n\n"
+        f"👥 Users: {len(USERS)}\n"
+        f"⛔ Banned: {len(BANNED)}\n"
+        f"💬 Messages: {STATS.get('total_messages', 0)}\n"
+        f"📝 Replies: {len(DATA['replies'])}\n"
+        f"⏰ Scheduled: {len(DATA['scheduled'])}\n"
+        f"🟢 Status: {DATA['status']}\n"
+        f"🔧 Maintenance: {DATA.get('maintenance', False)}\n"
+        f"📅 Started: {STATS.get('started_at', 'N/A')}",
+        parse_mode="Markdown"
+    )
+
+async def cmd_export(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    export = {"replies": DATA["replies"], "users": USERS, "stats": STATS, "banned": BANNED}
+    with open("export.json", "w", encoding="utf-8") as f:
+        json.dump(export, f, ensure_ascii=False, indent=2)
+    await update.message.reply_document(document=open("export.json", "rb"), filename="bot_backup.json")
+
+# ---------- Buttons ----------
+async def cmd_addbutton(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    text = update.message.text.partition(" ")[2]
+    if "|" not in text:
+        await update.message.reply_text("Format: /addbutton keyword | Label1, Label2"); return
+    keyword, labels = text.split("|", 1)
+    DATA["buttons"][keyword.strip().lower()] = [l.strip() for l in labels.split(",")]
+    save_json(DATA_FILE, DATA)
+    await update.message.reply_text(f"✅ Buttons added for '{keyword.strip()}'.")
+
+async def cmd_delbutton(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    keyword = update.message.text.partition(" ")[2].strip().lower()
+    if keyword in DATA.get("buttons", {}):
+        del DATA["buttons"][keyword]; save_json(DATA_FILE, DATA)
+        await update.message.reply_text("🗑 Buttons removed.")
+    else:
+        await update.message.reply_text("❌ Nahi mila.")
+
+async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    keyword = query.data.replace("btn_", "")
+    reply = DATA["replies"].get(keyword, "❌ Reply nahi mila")
+    await query.message.reply_text(reply)
+
+# ---------- Message Handler ----------
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text:
+        return
+    user_id = update.effective_user.id
+    if user_id in BANNED:
+        return
+    if user_id not in USERS:
+        USERS.append(user_id)
+        save_json(USERS_FILE, USERS)
+    STATS["total_messages"] = STATS.get("total_messages", 0) + 1
+    save_json(STATS_FILE, STATS)
+
+    if DATA.get("maintenance", False) and not is_admin(update):
+        await update.message.reply_text(DATA.get("maintenance_msg", "Maintenance"))
+        return
+
+    if DATA["status"] == "offline" and not is_admin(update):
+        for i in range(DATA["offline_spam_count"]):
+            await update.message.reply_text(
+                f"{DATA['offline_msg']}\n\n({i+1}/{DATA['offline_spam_count']})"
             )
-            
-            bot.send_message(m.chat.id, msg, reply_markup=reply_markup, parse_mode="Markdown")
-        except Exception as e:
-            print(f"Error: {e}")
-    
-    executor.submit(handle_start)
+            if i < DATA["offline_spam_count"] - 1:
+                await asyncio.sleep(DATA["offline_spam_delay"])
+        return
 
-# Rest of the callback handler (similar to before but with 9 loaders)
-@bot.callback_query_handler(func=lambda call: True)
-def callback(call):
-    data = call.data
-    
-    # Loader selection
-    if data.startswith("loader_"):
-        loader_id = data.replace("loader_", "")
-        user_id = str(call.from_user.id)
-        
-        def show_loader_plans():
-            try:
-                balance = get_user_balance(user_id)
-                
-                if balance <= 0 and balance != float('inf') and not is_reseller(user_id) and not is_owner(user_id):
-                    bot.answer_callback_query(call.id, "No balance!")
-                    return
-                
-                # Create plans keyboard
-                keyboard = []
-                stock = get_cached_stock(loader_id)
-                
-                for dur in DURATIONS:
-                    price = KEY_PRICES[loader_id][dur]["price"]
-                    stock_count = stock[dur]
-                    
-                    if stock_count > 0:
-                        status = "✅"
-                    else:
-                        status = "❌"
-                    
-                    btn_text = f"{status} {KEY_PRICES[loader_id][dur]['display']} - ₹{price} [{stock_count} 𝗹𝗲𝗳𝘁]"
-                    keyboard.append([telebot.types.InlineKeyboardButton(btn_text, callback_data=f"buy_{loader_id}_{dur}")])
-                
-                keyboard.append([telebot.types.InlineKeyboardButton("🔙 𝗕𝗔𝗖𝗞", callback_data="back_to_loaders")])
-                
-                reply_markup = telebot.types.InlineKeyboardMarkup(keyboard)
-                
-                balance_text = "𝗨𝗡𝗟𝗜𝗠𝗜𝗧𝗘𝗗 💰" if balance == float('inf') else f"₹{balance}"
-                
-                msg = (
-                    f"🌟 **{LOADERS[loader_id]['name']}** 🌟\n\n"
-                    f"━━━━━━━━━━━━━━━━━━━\n"
-                    f"💎 **𝗬𝗢𝗨𝗥 𝗕𝗔𝗟𝗔𝗡𝗖𝗘** : `{balance_text}`\n"
-                    f"━━━━━━━━━━━━━━━━━━━\n\n"
-                    f"📦 **𝗔𝗩𝗔𝗜𝗟𝗔𝗕𝗟𝗘 𝗣𝗟𝗔𝗡𝗦**\n\n"
-                    f"⬇️ **𝗖𝗟𝗜𝗖𝗞 𝗧𝗢 𝗕𝗨𝗬** ⬇️"
-                )
-                
-                bot.edit_message_text(msg, call.message.chat.id, call.message.message_id, 
-                                    reply_markup=reply_markup, parse_mode="Markdown")
-                bot.answer_callback_query(call.id)
-            except Exception as e:
-                print(f"Error: {e}")
-        
-        executor.submit(show_loader_plans)
-    
-    # Back to loaders
-    elif data == "back_to_loaders":
-        user_id = str(call.from_user.id)
-        balance = get_user_balance(user_id)
-        is_reseller_user = is_reseller(user_id)
-        
-        keyboard = []
-        row = []
-        for i, (loader_id, loader_info) in enumerate(LOADERS.items(), 1):
-            btn_text = f"{loader_info['emoji']} {loader_info['name']}"
-            row.append(telebot.types.InlineKeyboardButton(btn_text, callback_data=f"loader_{loader_id}"))
-            if i % 3 == 0:
-                keyboard.append(row)
-                row = []
-        if row:
-            keyboard.append(row)
-        
-        keyboard.append([
-            telebot.types.InlineKeyboardButton("💰 𝗕𝗔𝗟𝗔𝗡𝗖𝗘", callback_data="my_balance"),
-            telebot.types.InlineKeyboardButton("🔑 𝗠𝗬 𝗞𝗘𝗬𝗦", callback_data="my_keys")
-        ])
-        
-        if is_owner(user_id) or is_reseller_user:
-            keyboard.append([telebot.types.InlineKeyboardButton("👑 𝗔𝗗𝗠𝗜𝗡 𝗣𝗔𝗡𝗘𝗟", callback_data="admin_panel")])
-        
-        reply_markup = telebot.types.InlineKeyboardMarkup(keyboard)
-        
-        balance_text = "𝗨𝗡𝗟𝗜𝗠𝗜𝗧𝗘𝗗 💰" if balance == float('inf') else f"₹{balance}"
-        
-        msg = (
-            f"✨ **𝗠𝗨𝗟𝗧𝗜 𝗖𝗛𝗘𝗔𝗧 𝗟𝗢𝗔𝗗𝗘𝗥𝗦** ✨\n\n"
-            f"━━━━━━━━━━━━━━━━━━━\n"
-            f"💎 **𝗬𝗢𝗨𝗥 𝗕𝗔𝗟𝗔𝗡𝗖𝗘** : `{balance_text}`\n"
-            f"━━━━━━━━━━━━━━━━━━━\n\n"
-            f"🎯 **𝗦𝗘𝗟𝗘𝗖𝗧 𝗬𝗢𝗨𝗥 𝗟𝗢𝗔𝗗𝗘𝗥**\n\n"
-            f"⚡ 𝗭𝗧𝗥𝗫 𝗟𝗢𝗔𝗗𝗘𝗥 | 👑 𝗞𝗜𝗡𝗚 𝗖𝗛𝗘𝗔𝗧\n"
-            f"👻 𝗣𝗛𝗔𝗡𝗧𝗢𝗠 𝗦𝗘𝗥𝗩𝗘𝗥 | 🔥 𝗧𝗪𝗢𝟵𝟱 𝗟𝗢𝗔𝗗𝗘𝗥\n"
-            f"🤖 𝗞𝗜𝗡𝗚 𝗔𝗡𝗗𝗥𝗢𝗜𝗗 | 🟠 𝗕𝗛𝗔𝗚𝗔𝗪𝗔 𝗟𝗢𝗔𝗗𝗘𝗥\n"
-            f"🔇 𝗫𝗦𝗜𝗟𝗘𝗡𝗧 | 📐 𝗗𝗘𝗙𝗜𝗡𝗘 | 🎭 𝗫𝗦𝗜𝗟𝗘𝗡𝗧 𝗠𝗢𝗗\n\n"
-            f"⬇️ **𝗖𝗟𝗜𝗖𝗞 𝗢𝗡 𝗬𝗢𝗨𝗥 𝗟𝗢𝗔𝗗𝗘𝗥** ⬇️"
-        )
-        
-        bot.edit_message_text(msg, call.message.chat.id, call.message.message_id, 
-                            reply_markup=reply_markup, parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    # Buy key
-    elif data.startswith("buy_"):
-        parts = data.split("_")
-        if len(parts) == 3:
-            loader_id = parts[1]
-            duration = parts[2]
-            user_id = str(call.from_user.id)
-            
-            def handle_buy():
-                try:
-                    balance = get_user_balance(user_id)
-                    
-                    if balance <= 0 and balance != float('inf'):
-                        bot.answer_callback_query(call.id, "No balance!")
-                        return
-                    
-                    stock = get_cached_stock(loader_id)[duration]
-                    if stock == 0:
-                        bot.answer_callback_query(call.id, "Out of stock!")
-                        return
-                    
-                    price = KEY_PRICES[loader_id][duration]["price"]
-                    
-                    if balance != float('inf') and balance < price:
-                        bot.answer_callback_query(call.id, f"Insufficient! Need ₹{price}")
-                        return
-                    
-                    # Get key
-                    key = get_and_delete_key(loader_id, duration)
-                    if not key:
-                        bot.send_message(call.message.chat.id, "❌ No key available!")
-                        return
-                    
-                    # Deduct balance
-                    if balance != float('inf'):
-                        update_user_balance(user_id, -price, f"purchase_{loader_id}_{duration}")
-                        new_balance = get_user_balance(user_id)
-                        balance_text = f"₹{new_balance}"
-                    else:
-                        balance_text = "𝗨𝗡𝗟𝗜𝗠𝗜𝗧𝗘𝗗 💰"
-                    
-                    # Add to user's keys
-                    add_key_to_user(user_id, loader_id, key, duration)
-                    
-                    msg = (
-                        f"✅ **𝗞𝗘𝗬 𝗗𝗘𝗟𝗜𝗩𝗘𝗥𝗘𝗗** ✅\n\n"
-                        f"━━━━━━━━━━━━━━━━━━━\n"
-                        f"📦 **𝗟𝗼𝗮𝗱𝗲𝗿** : {LOADERS[loader_id]['name']}\n"
-                        f"🔑 **𝗞𝗲𝘆** : `{key}`\n"
-                        f"⏱️ **𝗗𝘂𝗿𝗮𝘁𝗶𝗼𝗻** : {KEY_PRICES[loader_id][duration]['display']}\n"
-                        f"💰 **𝗣𝗿𝗶𝗰𝗲** : ₹{price}\n"
-                        f"💵 **𝗕𝗮𝗹𝗮𝗻𝗰𝗲** : {balance_text}\n"
-                        f"━━━━━━━━━━━━━━━━━━━\n\n"
-                        f"🔥 **𝗛𝗮𝗽𝗽𝘆 𝗛𝗮𝗰𝗸𝗶𝗻𝗴!** 🔥"
-                    )
-                    
-                    bot.send_message(call.message.chat.id, msg, parse_mode="Markdown")
-                    bot.answer_callback_query(call.id, "✅ Key Delivered!")
-                except Exception as e:
-                    print(f"Error: {e}")
-                    bot.answer_callback_query(call.id, "Error!")
-            
-            executor.submit(handle_buy)
-    
-    # My balance
-    elif data == "my_balance":
-        user_id = str(call.from_user.id)
-        balance = get_user_balance(user_id)
-        balance_text = "𝗨𝗡𝗟𝗜𝗠𝗜𝗧𝗘𝗗 💰" if balance == float('inf') else f"₹{balance}"
-        
-        msg = (
-            f"💰 **𝗬𝗢𝗨𝗥 𝗕𝗔𝗟𝗔𝗡𝗖𝗘** 💰\n\n"
-            f"━━━━━━━━━━━━━━━━━━━\n"
-            f"💎 **𝗕𝗮𝗹𝗮𝗻𝗰𝗲** : `{balance_text}`\n"
-            f"━━━━━━━━━━━━━━━━━━━\n\n"
-        )
-        
-        if balance == float('inf'):
-            msg += "👑 **𝗬𝗼𝘂 𝗵𝗮𝘃𝗲 𝘂𝗻𝗹𝗶𝗺𝗶𝘁𝗲𝗱 𝗯𝗮𝗹𝗮𝗻𝗰𝗲!**"
-        elif balance > 0:
-            msg += "✅ **𝗬𝗼𝘂 𝗵𝗮𝘃𝗲 𝘀𝘂𝗳𝗳𝗶𝗰𝗶𝗲𝗻𝘁 𝗯𝗮𝗹𝗮𝗻𝗰𝗲!**\n🎯 **𝗨𝘀𝗲 /𝘀𝘁𝗮𝗿𝘁 𝘁𝗼 𝗯𝘂𝘆 𝗸𝗲𝘆𝘀!**"
-        else:
-            msg += "❌ **𝗡𝗼 𝗯𝗮𝗹𝗮𝗻𝗰𝗲!**\n📞 **𝗖𝗼𝗻𝘁𝗮𝗰𝘁 𝗮𝗱𝗺𝗶𝗻!**"
-        
-        bot.send_message(call.message.chat.id, msg, parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    # My keys
-    elif data == "my_keys":
-        user_id = str(call.from_user.id)
-        user = users_collection.find_one({"_id": user_id}, {"keys": 1})
-        keys = user.get("keys", []) if user else []
-        
-        if not keys:
-            msg = (
-                f"🔑 **𝗬𝗢𝗨𝗥 𝗞𝗘𝗬𝗦** 🔑\n\n"
-                f"━━━━━━━━━━━━━━━━━━━\n"
-                f"❌ **𝗡𝗼 𝗸𝗲𝘆𝘀 𝗽𝘂𝗿𝗰𝗵𝗮𝘀𝗲𝗱 𝘆𝗲𝘁!**\n"
-                f"━━━━━━━━━━━━━━━━━━━\n\n"
-                f"🎯 **𝗨𝘀𝗲 /𝘀𝘁𝗮𝗿𝘁 𝘁𝗼 𝗯𝘂𝘆 𝗸𝗲𝘆𝘀!**"
+    user_text = update.message.text.lower()
+
+    if not DATA.get("auto_reply_enabled", True) and not is_admin(update):
+        return
+
+    matched = False
+    for keyword, reply in DATA["replies"].items():
+        if re.search(rf"\b{re.escape(keyword)}\b", user_text):
+            if keyword in DATA.get("buttons", {}):
+                buttons = [
+                    [InlineKeyboardButton(b, callback_data=f"btn_{keyword}")]
+                    for b in DATA["buttons"][keyword]
+                ]
+                await update.message.reply_text(reply, reply_markup=InlineKeyboardMarkup(buttons))
+            else:
+                await update.message.reply_text(reply)
+            matched = True
+            await asyncio.sleep(0.5)
+
+    if not matched and DATA.get("forward_to_admin", True) and not is_admin(update):
+        try:
+            await context.bot.forward_message(
+                chat_id=ADMIN_ID,
+                from_chat_id=update.message.chat_id,
+                message_id=update.message.message_id
             )
-            bot.send_message(call.message.chat.id, msg, parse_mode="Markdown")
-        else:
-            msg = f"🔑 **𝗬𝗢𝗨𝗥 𝗞𝗘𝗬𝗦** 🔑\n━━━━━━━━━━━━━━━━━━━\n\n"
-            for k in keys[:10]:
-                msg += f"📦 **{k.get('loader_name', 'Unknown')}**\n"
-                msg += f"🔑 `{k['key']}`\n"
-                msg += f"⏱️ {k['display']}\n"
-                msg += f"📅 𝗘𝘅𝗽𝗶𝗿𝗲𝘀: {k['expires_at'][:10]}\n"
-                msg += f"━━━━━━━━━━━━━━━━━━━\n"
-            if len(keys) > 10:
-                msg += f"\n📊 **𝗧𝗼𝘁𝗮𝗹: {len(keys)} 𝗸𝗲𝘆𝘀** (𝘀𝗵𝗼𝘄𝗶𝗻𝗴 𝟭𝟬)"
-            bot.send_message(call.message.chat.id, msg, parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    # Admin panel
-    elif data == "admin_panel":
-        uid = str(call.from_user.id)
-        
-        if is_owner(uid):
-            keyboard = [
-                [telebot.types.InlineKeyboardButton("📤 𝗨𝗣𝗟𝗢𝗔𝗗 𝗞𝗘𝗬𝗦", callback_data="upload_keys")],
-                [telebot.types.InlineKeyboardButton("📊 𝗖𝗛𝗘𝗖𝗞 𝗦𝗧𝗢𝗖𝗞", callback_data="check_stock")],
-                [telebot.types.InlineKeyboardButton("💰 𝗔𝗗𝗗 𝗕𝗔𝗟𝗔𝗡𝗖𝗘", callback_data="add_balance")],
-                [telebot.types.InlineKeyboardButton("💸 𝗥𝗘𝗠𝗢𝗩𝗘 𝗕𝗔𝗟𝗔𝗡𝗖𝗘", callback_data="remove_balance")],
-                [telebot.types.InlineKeyboardButton("👥 𝗔𝗗𝗗 𝗥𝗘𝗦𝗘𝗟𝗟𝗘𝗥", callback_data="add_reseller")],
-                [telebot.types.InlineKeyboardButton("📜 𝗦𝗢𝗟𝗗 𝗞𝗘𝗬𝗦", callback_data="sold_count")],
-                [telebot.types.InlineKeyboardButton("📈 𝗦𝗔𝗟𝗘𝗦 𝗥𝗘𝗣𝗢𝗥𝗧", callback_data="sales_report")],
-                [telebot.types.InlineKeyboardButton("📢 𝗕𝗥𝗢𝗔𝗗𝗖𝗔𝗦𝗧", callback_data="broadcast_msg")],
-                [telebot.types.InlineKeyboardButton("🔄 𝗥𝗘𝗦𝗘𝗧 𝗦𝗧𝗢𝗖𝗞", callback_data="reset_stock")],
-                [telebot.types.InlineKeyboardButton("🚪 𝗖𝗟𝗢𝗦𝗘", callback_data="close_panel")]
-            ]
-        elif is_reseller(uid):
-            keyboard = [
-                [telebot.types.InlineKeyboardButton("📊 𝗖𝗛𝗘𝗖𝗞 𝗦𝗧𝗢𝗖𝗞", callback_data="check_stock")],
-                [telebot.types.InlineKeyboardButton("💰 𝗔𝗗𝗗 𝗕𝗔𝗟𝗔𝗡𝗖𝗘", callback_data="add_balance")],
-                [telebot.types.InlineKeyboardButton("💸 𝗥𝗘𝗠𝗢𝗩𝗘 𝗕𝗔𝗟𝗔𝗡𝗖𝗘", callback_data="remove_balance")],
-                [telebot.types.InlineKeyboardButton("👥 𝗔𝗗𝗗 𝗥𝗘𝗦𝗘𝗟𝗟𝗘𝗥", callback_data="add_reseller")],
-                [telebot.types.InlineKeyboardButton("📈 𝗦𝗔𝗟𝗘𝗦 𝗥𝗘𝗣𝗢𝗥𝗧", callback_data="sales_report")],
-                [telebot.types.InlineKeyboardButton("🚪 𝗖𝗟𝗢𝗦𝗘", callback_data="close_panel")]
-            ]
-        else:
-            bot.answer_callback_query(call.id, "Access denied!")
-            return
-        
-        reply_markup = telebot.types.InlineKeyboardMarkup(keyboard)
-        
-        msg = (
-            f"👑 **𝗔𝗗𝗠𝗜𝗡 𝗣𝗔𝗡𝗘𝗟** 👑\n\n"
-            f"━━━━━━━━━━━━━━━━━━━\n"
-            f"⚡ **𝗦𝗲𝗹𝗲𝗰𝘁 𝗮𝗻 𝗼𝗽𝘁𝗶𝗼𝗻**\n"
-            f"━━━━━━━━━━━━━━━━━━━"
-        )
-        
-        bot.edit_message_text(msg, call.message.chat.id, call.message.message_id, 
-                            reply_markup=reply_markup, parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    # Quick responses for other callbacks (same as before)
-    elif data == "upload_keys":
-        bot.send_message(call.message.chat.id, 
-            "📤 **𝗨𝗣𝗟𝗢𝗔𝗗 𝗞𝗘𝗬𝗦**\n━━━━━━━━━━━━━━━━━━━\n\n"
-            "**𝗙𝗼𝗿𝗺𝗮𝘁:**\n`/upload LOADER_NUMBER DURATION KEY1,KEY2,KEY3`\n\n"
-            "**𝗟𝗼𝗮𝗱𝗲𝗿𝘀 (𝟭-𝟵):**\n"
-            "1=𝗭𝗧𝗥𝗫 | 2=𝗞𝗜𝗡𝗚 | 3=𝗣𝗛𝗔𝗡𝗧𝗢𝗠\n"
-            "4=𝗧𝗪𝗢𝟵𝟱 | 5=𝗞𝗜𝗡𝗚 𝗔𝗡𝗗 | 6=𝗕𝗛𝗔𝗚𝗔𝗪𝗔\n"
-            "7=𝗫𝗦𝗜𝗟𝗘𝗡𝗧 | 8=𝗗𝗘𝗙𝗜𝗡𝗘 | 9=𝗫𝗦𝗜𝗟𝗘𝗡𝗧 𝗠𝗢𝗗\n\n"
-            "**𝗘𝘅𝗮𝗺𝗽𝗹𝗲:**\n`/upload 1 1d ABC123,DEF456`", 
-            parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "check_stock":
-        stock = get_cached_stock()
-        msg = "📊 **𝗦𝗧𝗢𝗖𝗞 𝗥𝗘𝗣𝗢𝗥𝗧** 📊\n━━━━━━━━━━━━━━━━━━━\n\n"
-        for loader_id in LOADERS:
-            msg += f"**{LOADERS[loader_id]['name']}:**\n"
-            total = 0
-            for dur in DURATIONS:
-                count = stock[loader_id][dur]
-                total += count
-                if count > 0:
-                    msg += f"  ✅ {KEY_PRICES[loader_id][dur]['display']}: {count}\n"
-            if total == 0:
-                msg += f"  ❌ 𝗡𝗼 𝗸𝗲𝘆𝘀 𝗮𝘃𝗮𝗶𝗹𝗮𝗯𝗹𝗲\n"
-            msg += "━━━━━━━━━━━━━━━━━━━\n"
-        bot.send_message(call.message.chat.id, msg, parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "add_balance":
-        bot.send_message(call.message.chat.id, 
-            "💰 **𝗔𝗗𝗗 𝗕𝗔𝗟𝗔𝗡𝗖𝗘**\n━━━━━━━━━━━━━━━━━━━\n\n"
-            "**𝗙𝗼𝗿𝗺𝗮𝘁:**\n`/add USER_ID AMOUNT`\n\n"
-            "**𝗘𝘅𝗮𝗺𝗽𝗹𝗲:**\n`/add 7192516189 500`", 
-            parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "remove_balance":
-        bot.send_message(call.message.chat.id, 
-            "💸 **𝗥𝗘𝗠𝗢𝗩𝗘 𝗕𝗔𝗟𝗔𝗡𝗖𝗘**\n━━━━━━━━━━━━━━━━━━━\n\n"
-            "**𝗙𝗼𝗿𝗺𝗮𝘁:**\n`/remove USER_ID AMOUNT`\n\n"
-            "**𝗘𝘅𝗮𝗺𝗽𝗹𝗲:**\n`/remove 7192516189 100`", 
-            parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "add_reseller":
-        bot.send_message(call.message.chat.id, 
-            "👥 **𝗔𝗗𝗗 𝗥𝗘𝗦𝗘𝗟𝗟𝗘𝗥**\n━━━━━━━━━━━━━━━━━━━\n\n"
-            "**𝗙𝗼𝗿𝗺𝗮𝘁:**\n`/addreseller USER_ID`\n\n"
-            "**𝗘𝘅𝗮𝗺𝗽𝗹𝗲:**\n`/addreseller 7192516189`", 
-            parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "sold_count":
-        msg = "📜 **𝗦𝗢𝗟𝗗 𝗞𝗘𝗬𝗦** 📜\n━━━━━━━━━━━━━━━━━━━\n\n"
-        total_sold = 0
-        for loader_id in LOADERS:
-            msg += f"**{LOADERS[loader_id]['name']}:**\n"
-            loader_total = 0
-            for dur in DURATIONS:
-                count = sold_collection.count_documents({"loader": loader_id, "duration": dur})
-                if count > 0:
-                    msg += f"  • {KEY_PRICES[loader_id][dur]['display']}: {count}\n"
-                    loader_total += count
-            if loader_total > 0:
-                msg += f"  📊 **𝗧𝗼𝘁𝗮𝗹:** {loader_total}\n"
-            else:
-                msg += f"  ❌ 𝗡𝗼 𝘀𝗼𝗹𝗱 𝘆𝗲𝘁\n"
-            msg += "━━━━━━━━━━━━━━━━━━━\n"
-            total_sold += loader_total
-        msg += f"\n📦 **𝗧𝗼𝘁𝗮𝗹 𝗦𝗼𝗹𝗱:** {total_sold} 𝗸𝗲𝘆𝘀"
-        bot.send_message(call.message.chat.id, msg, parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "sales_report":
-        total_revenue = 0
-        total_sold = 0
-        msg = "📈 **𝗦𝗔𝗟𝗘𝗦 𝗥𝗘𝗣𝗢𝗥𝗧** 📈\n━━━━━━━━━━━━━━━━━━━\n\n"
-        
-        for loader_id in LOADERS:
-            loader_sold = 0
-            loader_revenue = 0
-            msg += f"**{LOADERS[loader_id]['name']}:**\n"
-            
-            for dur in DURATIONS:
-                sold_count = sold_collection.count_documents({"loader": loader_id, "duration": dur})
-                if sold_count > 0:
-                    revenue = sold_count * KEY_PRICES[loader_id][dur]["price"]
-                    loader_sold += sold_count
-                    loader_revenue += revenue
-                    msg += f"  • {KEY_PRICES[loader_id][dur]['display']}: {sold_count} (₹{revenue})\n"
-            
-            if loader_sold > 0:
-                msg += f"  📊 **𝗧𝗼𝘁𝗮𝗹:** {loader_sold} | ₹{loader_revenue}\n"
-            else:
-                msg += f"  ❌ 𝗡𝗼 𝘀𝗮𝗹𝗲𝘀 𝘆𝗲𝘁\n"
-            msg += "━━━━━━━━━━━━━━━━━━━\n"
-            total_sold += loader_sold
-            total_revenue += loader_revenue
-        
-        stock = get_cached_stock()
-        available = sum(sum(stock[lid].values()) for lid in stock)
-        
-        msg += f"\n📦 **𝗔𝘃𝗮𝗶𝗹𝗮𝗯𝗹𝗲:** {available} 𝗸𝗲𝘆𝘀\n"
-        msg += f"✅ **𝗧𝗼𝘁𝗮𝗹 𝗦𝗼𝗹𝗱:** {total_sold} 𝗸𝗲𝘆𝘀\n"
-        msg += f"💰 **𝗧𝗼𝘁𝗮𝗹 𝗥𝗲𝘃𝗲𝗻𝘂𝗲:** ₹{total_revenue}\n"
-        msg += f"📅 {datetime.now().strftime('%d %b %Y, %I:%M %p')}"
-        
-        bot.send_message(call.message.chat.id, msg, parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "broadcast_msg":
-        bot.send_message(call.message.chat.id, 
-            "📢 **𝗕𝗥𝗢𝗔𝗗𝗖𝗔𝗦𝗧**\n━━━━━━━━━━━━━━━━━━━\n\n"
-            "**𝗥𝗲𝗽𝗹𝘆 𝘁𝗼 𝗮 𝗺𝗲𝘀𝘀𝗮𝗴𝗲 𝘄𝗶𝘁𝗵:**\n`/broadcast`\n\n"
-            "**𝗧𝗼 𝘀𝗲𝗻𝗱 𝘁𝗼 𝗮𝗹𝗹 𝘂𝘀𝗲𝗿𝘀!**", 
-            parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "reset_stock":
-        keyboard = telebot.types.InlineKeyboardMarkup()
-        keyboard.add(telebot.types.InlineKeyboardButton("✅ 𝗖𝗢𝗡𝗙𝗜𝗥𝗠", callback_data="confirm_reset"))
-        keyboard.add(telebot.types.InlineKeyboardButton("❌ 𝗖𝗔𝗡𝗖𝗘𝗟", callback_data="close_panel"))
-        bot.send_message(call.message.chat.id, 
-            "⚠️ **𝗪𝗔𝗥𝗡𝗜𝗡𝗚!** ⚠️\n━━━━━━━━━━━━━━━━━━━\n\n"
-            "**𝗧𝗵𝗶𝘀 𝘄𝗶𝗹𝗹 𝗱𝗲𝗹𝗲𝘁𝗲 𝗔𝗟𝗟 𝗸𝗲𝘆𝘀!**\n\n"
-            "**𝗔𝗿𝗲 𝘆𝗼𝘂 𝘀𝘂𝗿𝗲?**", 
-            reply_markup=keyboard, parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "confirm_reset":
-        result = keys_collection.delete_many({})
-        global stock_cache_time
-        stock_cache_time = 0
-        
-        # Clear folders
-        for loader_id in LOADERS:
-            for dur in DURATIONS:
-                folder = os.path.join(KEYS_FOLDER, loader_id, dur)
-                if os.path.exists(folder):
-                    for f in os.listdir(folder):
-                        os.remove(os.path.join(folder, f))
-        
-        bot.send_message(call.message.chat.id, 
-            f"✅ **𝗥𝗘𝗦𝗘𝗧 𝗖𝗢𝗠𝗣𝗟𝗘𝗧𝗘!** ✅\n━━━━━━━━━━━━━━━━━━━\n\n"
-            f"🗑️ **𝗗𝗲𝗹𝗲𝘁𝗲𝗱 {result.deleted_count} 𝗸𝗲𝘆𝘀**", 
-            parse_mode="Markdown")
-        bot.answer_callback_query(call.id)
-    
-    elif data == "close_panel":
-        bot.delete_message(call.message.chat.id, call.message.message_id)
-        bot.answer_callback_query(call.id)
-
-# =============== ADMIN COMMANDS ===============
-
-@bot.message_handler(commands=['add'])
-def add_balance_cmd(m):
-    uid = str(m.chat.id)
-    
-    if not is_owner(uid) and not is_reseller(uid):
-        bot.reply_to(m, "❌ Admin only!")
-        return
-    
-    args = m.text.split()
-    if len(args) != 3:
-        bot.reply_to(m, "📖 **Usage:**\n`/add USER_ID AMOUNT`\n\n**Example:**\n`/add 7192516189 500`", parse_mode="Markdown")
-        return
-    
-    target = args[1]
-    try:
-        amount = int(args[2])
-        if amount <= 0:
-            bot.reply_to(m, "❌ Amount must be positive!")
-            return
-    except:
-        bot.reply_to(m, "❌ Invalid amount!")
-        return
-    
-    def handle_add():
-        new_balance = update_user_balance(target, amount, f"add_by_{uid}", uid)
-        
-        if new_balance == float('inf'):
-            balance_text = "𝗨𝗡𝗟𝗜𝗠𝗜𝗧𝗘𝗗 💰"
-        else:
-            balance_text = f"₹{new_balance}"
-        
-        bot.reply_to(m, 
-            f"✅ **𝗕𝗔𝗟𝗔𝗡𝗖𝗘 𝗔𝗗𝗗𝗘𝗗** ✅\n━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 **𝗨𝘀𝗲𝗿** : `{target}`\n"
-            f"💰 **𝗔𝗺𝗼𝘂𝗻𝘁** : ₹{amount}\n"
-            f"💵 **𝗡𝗲𝘄** : {balance_text}\n"
-            f"━━━━━━━━━━━━━━━━━━━", parse_mode="Markdown")
-        
-        try:
-            bot.send_message(int(target), 
-                f"💰 **𝗕𝗮𝗹𝗮𝗻𝗰𝗲 𝗨𝗽𝗱𝗮𝘁𝗲𝗱!** 💰\n━━━━━━━━━━━━━━━━━━━\n"
-                f"✅ **+₹{amount}**\n"
-                f"💵 **𝗡𝗲𝘄** : {balance_text}\n"
-                f"━━━━━━━━━━━━━━━━━━━\n\n"
-                f"🎯 **𝗨𝘀𝗲 /𝘀𝘁𝗮𝗿𝘁 𝘁𝗼 𝗯𝘂𝘆 𝗸𝗲𝘆𝘀!**", parse_mode="Markdown")
-        except:
+            await update.message.reply_text("📨 Aapka message admin ko bhej diya gaya hai.")
+        except Exception:
             pass
-    
-    executor.submit(handle_add)
 
-@bot.message_handler(commands=['remove'])
-def remove_balance_cmd(m):
-    uid = str(m.chat.id)
-    
-    if not is_owner(uid) and not is_reseller(uid):
-        bot.reply_to(m, "❌ Admin only!")
-        return
-    
-    args = m.text.split()
-    if len(args) != 3:
-        bot.reply_to(m, "📖 **Usage:**\n`/remove USER_ID AMOUNT`\n\n**Example:**\n`/remove 7192516189 100`", parse_mode="Markdown")
-        return
-    
-    target = args[1]
-    try:
-        amount = int(args[2])
-        if amount <= 0:
-            bot.reply_to(m, "❌ Amount must be positive!")
-            return
-    except:
-        bot.reply_to(m, "❌ Invalid amount!")
-        return
-    
-    def handle_remove():
-        current_balance = get_user_balance(target)
-        
-        if current_balance == float('inf'):
-            bot.reply_to(m, "❌ Cannot remove balance from reseller/owner!")
-            return
-        
-        if current_balance < amount:
-            bot.reply_to(m, f"❌ User has only ₹{current_balance} balance!")
-            return
-        
-        new_balance = update_user_balance(target, -amount, f"remove_by_{uid}", uid)
-        
-        bot.reply_to(m, 
-            f"✅ **𝗕𝗔𝗟𝗔𝗡𝗖𝗘 𝗥𝗘𝗠𝗢𝗩𝗘𝗗** ✅\n━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 **𝗨𝘀𝗲𝗿** : `{target}`\n"
-            f"💰 **𝗔𝗺𝗼𝘂𝗻𝘁** : ₹{amount}\n"
-            f"💵 **𝗡𝗲𝘄** : ₹{new_balance}\n"
-            f"━━━━━━━━━━━━━━━━━━━", parse_mode="Markdown")
-        
+# ---------- Scheduler ----------
+async def check_scheduled(context: ContextTypes.DEFAULT_TYPE):
+    now = datetime.now()
+    to_remove = []
+    for i, s in enumerate(DATA["scheduled"]):
         try:
-            bot.send_message(int(target), 
-                f"⚠️ **𝗕𝗮𝗹𝗮𝗻𝗰𝗲 𝗨𝗽𝗱𝗮𝘁𝗲𝗱!** ⚠️\n━━━━━━━━━━━━━━━━━━━\n"
-                f"❌ **-₹{amount}**\n"
-                f"💵 **𝗡𝗲𝘄** : ₹{new_balance}\n"
-                f"━━━━━━━━━━━━━━━━━━━", parse_mode="Markdown")
-        except:
-            pass
-    
-    executor.submit(handle_remove)
+            t = datetime.fromisoformat(s["time"])
+            if t <= now:
+                for uid in USERS:
+                    if uid in BANNED: continue
+                    try:
+                        await context.bot.send_message(chat_id=uid, text=s["msg"])
+                        await asyncio.sleep(0.05)
+                    except Exception:
+                        pass
+                to_remove.append(i)
+        except Exception:
+            to_remove.append(i)
+    for i in reversed(to_remove):
+        DATA["scheduled"].pop(i)
+    if to_remove:
+        save_json(DATA_FILE, DATA)
 
-@bot.message_handler(commands=['upload'])
-def upload_keys_cmd(m):
-    uid = str(m.chat.id)
-    
-    if not is_owner(uid):
-        bot.reply_to(m, "❌ Only owners can upload keys!")
-        return
-    
-    args = m.text.split()
-    if len(args) < 4:
-        bot.reply_to(m, 
-            "📤 **𝗨𝗣𝗟𝗢𝗔𝗗 𝗞𝗘𝗬𝗦**\n━━━━━━━━━━━━━━━━━━━\n\n"
-            "**𝗙𝗼𝗿𝗺𝗮𝘁:**\n`/upload LOADER DURATION KEY1,KEY2,KEY3`\n\n"
-            "**𝗟𝗼𝗮𝗱𝗲𝗿𝘀 (𝟭-𝟵):**\n"
-            "1=𝗭𝗧𝗥𝗫 | 2=𝗞𝗜𝗡𝗚 | 3=𝗣𝗛𝗔𝗡𝗧𝗢𝗠\n"
-            "4=𝗧𝗪𝗢𝟵𝟱 | 5=𝗞𝗜𝗡𝗚 𝗔𝗡𝗗 | 6=𝗕𝗛𝗔𝗚𝗔𝗪𝗔\n"
-            "7=𝗫𝗦𝗜𝗟𝗘𝗡𝗧 | 8=𝗗𝗘𝗙𝗜𝗡𝗘 | 9=𝗫𝗦𝗜𝗟𝗘𝗡𝗧 𝗠𝗢𝗗\n\n"
-            "**𝗘𝘅𝗮𝗺𝗽𝗹𝗲:**\n`/upload 1 1d ABC123,DEF456`", 
-            parse_mode="Markdown")
-        return
-    
-    loader_id = args[1]
-    duration = args[2]
-    keys_str = " ".join(args[3:])
-    
-    if loader_id not in LOADERS:
-        bot.reply_to(m, "❌ Invalid loader! Use 1-9")
-        return
-    
-    if duration not in DURATIONS:
-        bot.reply_to(m, f"❌ Invalid duration! Available: {', '.join(DURATIONS)}")
-        return
-    
-    keys_list = [k.strip() for k in keys_str.split(",")]
-    
-    def handle_upload():
-        uploaded = upload_keys_to_db(loader_id, duration, keys_list)
-        
-        if uploaded > 0:
-            bot.reply_to(m, 
-                f"✅ **𝗨𝗣𝗟𝗢𝗔𝗗𝗘𝗗** ✅\n━━━━━━━━━━━━━━━━━━━\n"
-                f"📦 **{uploaded} 𝗸𝗲𝘆(𝘀)** 𝘁𝗼 {LOADERS[loader_id]['name']}\n"
-                f"⏱️ **{KEY_PRICES[loader_id][duration]['display']}**\n"
-                f"━━━━━━━━━━━━━━━━━━━", parse_mode="Markdown")
-        else:
-            bot.reply_to(m, "❌ Failed to upload keys!")
-    
-    executor.submit(handle_upload)
+# ---------- Main ----------
+def main():
+    logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=logging.INFO)
+    app = ApplicationBuilder().token(TOKEN).build()
 
-@bot.message_handler(commands=['addreseller'])
-def add_reseller_cmd(m):
-    uid = str(m.chat.id)
-    
-    if not is_owner(uid) and not is_reseller(uid):
-        bot.reply_to(m, "❌ Admin only!")
-        return
-    
-    args = m.text.split()
-    if len(args) != 2:
-        bot.reply_to(m, "📖 **Usage:**\n`/addreseller USER_ID`\n\n**Example:**\n`/addreseller 7192516189`", parse_mode="Markdown")
-        return
-    
-    target = args[1]
-    
-    def handle_add_reseller():
-        if is_reseller(target):
-            bot.reply_to(m, f"❌ User `{target}` is already a reseller!", parse_mode="Markdown")
-            return
-        
-        success = make_reseller(target, uid)
-        
-        if success:
-            bot.reply_to(m, 
-                f"✅ **𝗥𝗘𝗦𝗘𝗟𝗟𝗘𝗥 𝗔𝗗𝗗𝗘𝗗** ✅\n━━━━━━━━━━━━━━━━━━━\n"
-                f"👤 **𝗨𝘀𝗲𝗿** : `{target}`\n"
-                f"💰 **𝗕𝗮𝗹𝗮𝗻𝗰𝗲** : 𝗨𝗡𝗟𝗜𝗠𝗜𝗧𝗘𝗗\n"
-                f"━━━━━━━━━━━━━━━━━━━\n\n"
-                f"✨ **𝗧𝗵𝗲𝘆 𝗰𝗮𝗻 𝗻𝗼𝘄 𝗺𝗮𝗻𝗮𝗴𝗲 𝘂𝘀𝗲𝗿𝘀!**", 
-                parse_mode="Markdown")
-            
-            try:
-                bot.send_message(int(target), 
-                    f"👑 **𝗬𝗢𝗨 𝗔𝗥𝗘 𝗡𝗢𝗪 𝗔 𝗥𝗘𝗦𝗘𝗟𝗟𝗘𝗥!** 👑\n━━━━━━━━━━━━━━━━━━━\n"
-                    f"💰 **𝗕𝗮𝗹𝗮𝗻𝗰𝗲** : 𝗨𝗡𝗟𝗜𝗠𝗜𝗧𝗘𝗗\n"
-                    f"━━━━━━━━━━━━━━━━━━━\n\n"
-                    f"**𝗬𝗼𝘂 𝗰𝗮𝗻 𝗻𝗼𝘄:**\n"
-                    f"✅ `/add USER_ID AMOUNT`\n"
-                    f"✅ `/remove USER_ID AMOUNT`\n"
-                    f"✅ `/addreseller USER_ID`\n\n"
-                    f"📊 **𝗨𝘀𝗲 `/𝗮𝗱𝗺𝗶𝗻` 𝗳𝗼𝗿 𝗽𝗮𝗻𝗲𝗹!**", 
-                    parse_mode="Markdown")
-            except:
-                pass
-        else:
-            bot.reply_to(m, f"❌ Failed to add reseller!")
-    
-    executor.submit(handle_add_reseller)
+    commands = {
+        "start": cmd_start, "help": cmd_help,
+        "add": cmd_add, "del": cmd_del, "list": cmd_list, "clearall": cmd_clearall,
+        "offline": cmd_offline, "online": cmd_online, "maintenance": cmd_maintenance,
+        "setwelcome": cmd_setwelcome, "toggle": cmd_toggle,
+        "setoffline_msg": cmd_setoffline_msg, "setspam": cmd_setspam,
+        "broadcast": cmd_broadcast, "broadcast_photo": cmd_broadcast_photo,
+        "schedule": cmd_schedule, "scheduled": cmd_scheduled,
+        "users": cmd_users, "ban": cmd_ban, "unban": cmd_unban, "banned": cmd_banned,
+        "stats": cmd_stats, "export": cmd_export,
+        "addbutton": cmd_addbutton, "delbutton": cmd_delbutton,
+    }
+    for name, func in commands.items():
+        app.add_handler(CommandHandler(name, func))
 
-@bot.message_handler(commands=['broadcast'])
-def broadcast_cmd(m):
-    uid = str(m.chat.id)
-    
-    if not is_owner(uid):
-        bot.reply_to(m, "❌ Only owners can broadcast!")
-        return
-    
-    if not m.reply_to_message:
-        bot.reply_to(m, "⚠️ Reply to a message to broadcast!")
-        return
-    
-    def handle_broadcast():
-        success = 0
-        fail = 0
-        
-        for user in users_collection.find({}, {"_id": 1}):
-            try:
-                bot.copy_message(user["_id"], m.chat.id, m.reply_to_message.message_id)
-                success += 1
-            except:
-                fail += 1
-        
-        bot.reply_to(m, 
-            f"📢 **𝗕𝗥𝗢𝗔𝗗𝗖𝗔𝗦𝗧 𝗥𝗘𝗦𝗨𝗟𝗧**\n━━━━━━━━━━━━━━━━━━━\n"
-            f"✅ **𝗦𝘂𝗰𝗰𝗲𝘀𝘀** : {success}\n"
-            f"❌ **𝗙𝗮𝗶𝗹𝗲𝗱** : {fail}\n"
-            f"━━━━━━━━━━━━━━━━━━━", parse_mode="Markdown")
-    
-    executor.submit(handle_broadcast)
+    app.add_handler(CallbackQueryHandler(button_callback))
+    app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_message))
 
-@bot.message_handler(commands=['report'])
-def report_cmd(m):
-    uid = str(m.chat.id)
-    
-    if not is_owner(uid) and not is_reseller(uid):
-        return
-    
-    def handle_report():
-        total_revenue = 0
-        total_sold = 0
-        msg = "📈 **𝗦𝗔𝗟𝗘𝗦 𝗥𝗘𝗣𝗢𝗥𝗧** 📈\n━━━━━━━━━━━━━━━━━━━\n\n"
-        
-        for loader_id in LOADERS:
-            loader_sold = 0
-            loader_revenue = 0
-            msg += f"**{LOADERS[loader_id]['name']}:**\n"
-            
-            for dur in DURATIONS:
-                sold_count = sold_collection.count_documents({"loader": loader_id, "duration": dur})
-                if sold_count > 0:
-                    revenue = sold_count * KEY_PRICES[loader_id][dur]["price"]
-                    loader_sold += sold_count
-                    loader_revenue += revenue
-                    msg += f"  • {KEY_PRICES[loader_id][dur]['display']}: {sold_count} (₹{revenue})\n"
-            
-            if loader_sold > 0:
-                msg += f"  📊 **𝗧𝗼𝘁𝗮𝗹:** {loader_sold} | ₹{loader_revenue}\n"
-            else:
-                msg += f"  ❌ 𝗡𝗼 𝘀𝗮𝗹𝗲𝘀 𝘆𝗲𝘁\n"
-            msg += "━━━━━━━━━━━━━━━━━━━\n"
-            total_sold += loader_sold
-            total_revenue += loader_revenue
-        
-        stock = get_cached_stock()
-        available = sum(sum(stock[lid].values()) for lid in stock)
-        
-        msg += f"\n📦 **𝗔𝘃𝗮𝗶𝗹𝗮𝗯𝗹𝗲:** {available} 𝗸𝗲𝘆𝘀\n"
-        msg += f"✅ **𝗧𝗼𝘁𝗮𝗹 𝗦𝗼𝗹𝗱:** {total_sold} 𝗸𝗲𝘆𝘀\n"
-        msg += f"💰 **𝗧𝗼𝘁𝗮𝗹 𝗥𝗲𝘃𝗲𝗻𝘂𝗲:** ₹{total_revenue}\n"
-        msg += f"📅 {datetime.now().strftime('%d %b %Y, %I:%M %p')}"
-        
-        bot.send_message(m.chat.id, msg, parse_mode="Markdown")
-    
-    executor.submit(handle_report)
+    job_queue = app.job_queue
+    if job_queue:
+        job_queue.run_repeating(check_scheduled, interval=60, first=10)
 
-@bot.message_handler(commands=['reset'])
-def reset_cmd(m):
-    uid = str(m.chat.id)
-    
-    if not is_owner(uid):
-        bot.reply_to(m, "❌ Only owners can reset stock!")
-        return
-    
-    def handle_reset():
-        result = keys_collection.delete_many({})
-        global stock_cache_time
-        stock_cache_time = 0
-        
-        # Clear folders
-        for loader_id in LOADERS:
-            for dur in DURATIONS:
-                folder = os.path.join(KEYS_FOLDER, loader_id, dur)
-                if os.path.exists(folder):
-                    for f in os.listdir(folder):
-                        os.remove(os.path.join(folder, f))
-        
-        bot.reply_to(m, 
-            f"✅ **𝗥𝗘𝗦𝗘𝗧 𝗖𝗢𝗠𝗣𝗟𝗘𝗧𝗘!** ✅\n━━━━━━━━━━━━━━━━━━━\n"
-            f"🗑️ **𝗗𝗲𝗹𝗲𝘁𝗲𝗱 {result.deleted_count} 𝗸𝗲𝘆𝘀**\n"
-            f"━━━━━━━━━━━━━━━━━━━", parse_mode="Markdown")
-    
-    executor.submit(handle_reset)
+    print("✅ MEGA BOT chal raha hai... (Ctrl+C se band)")
+    app.run_polling()
 
-@bot.message_handler(commands=['ping'])
-def ping(m):
-    bot.reply_to(m, "🏓 **𝗣𝗼𝗻𝗴! 𝗕𝗼𝘁 𝗶𝘀 𝗮𝗹𝗶𝘃𝗲!**", parse_mode="Markdown")
-
-# =============== START BOT ===============
 if __name__ == "__main__":
-    print("=" * 60)
-    print("🤖 𝗠𝗨𝗟𝗧𝗜 𝗖𝗛𝗘𝗔𝗧 𝗕𝗢𝗧 𝗦𝗧𝗔𝗥𝗧𝗜𝗡𝗚...")
-    print("=" * 60)
-    print(f"👑 𝗢𝘄𝗻𝗲𝗿𝘀: {OWNER_IDS}")
-    print(f"📦 𝗟𝗼𝗮𝗱𝗲𝗿𝘀: {len(LOADERS)}")
-    print(f"💾 𝗗𝗮𝘁𝗮𝗯𝗮𝘀𝗲: 𝗠𝗼𝗻𝗴𝗼𝗗𝗕")
-    print("=" * 60)
-    
-    # Display all loaders
-    print("\n📋 𝗟𝗢𝗔𝗗𝗘𝗥𝗦 𝗟𝗜𝗦𝗧:")
-    for lid, loader in LOADERS.items():
-        print(f"   {lid}. {loader['emoji']} {loader['name']}")
-    
-    print("\n" + "=" * 60)
-    
-    # Sync keys from MongoDB
-    try:
-        sync_keys_from_mongodb()
-    except Exception as e:
-        print(f"⚠️ Sync warning: {e}")
-    
-    # Show stats
-    try:
-        total_keys = keys_collection.count_documents({"used": False})
-        used_keys = keys_collection.count_documents({"used": True})
-        resellers = users_collection.count_documents({"is_reseller": True})
-        
-        print(f"\n📊 𝗦𝘁𝗮𝘁𝘀: {total_keys} available, {used_keys} used")
-        print(f"👑 𝗥𝗲𝘀𝗲𝗹𝗹𝗲𝗿𝘀: {resellers}")
-    except Exception as e:
-        print(f"⚠️ Stats error: {e}")
-    
-    print("\n" + "=" * 60)
-    print("✅ 𝗕𝗢𝗧 𝗜𝗦 𝗥𝗨𝗡𝗡𝗜𝗡𝗚...")
-    print("=" * 60)
-    
-    # Start bot with auto-restart
-    while True:
-        try:
-            bot.infinity_polling(timeout=10, long_polling_timeout=5)
-        except Exception as e:
-            print(f"❌ Error: {e}")
-            print("🔄 Restarting in 5 seconds...")
-            time.sleep(5)
+    main()
