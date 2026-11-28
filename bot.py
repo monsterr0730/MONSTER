@@ -11,11 +11,12 @@ from telegram.ext import (
 )
 
 # ============================================================
-# ⚙️ YAHAN APNI DETAILS DALEIN
+# ⚙️ SETTINGS
 # ============================================================
-TOKEN = "9006733819:AAERgPBQ76y8bhP0xuzUWJw2mF9KoQxLsG0"          # ← BotFather se NAYA token yahan paste karein
-ADMIN_ID = 7192516189              # aapki ID (yeh sahi hai)
+TOKEN = "9006733819:AAHA9d3NjReUFS-g7Zl1v4zeiTwJ161Cyv0"          # <-- Yahan NAYA Token dalein
+ADMIN_ID = 7192516189              # <-- Aapki ID
 BOT_NAME = "My Assistant Bot"
+TEST_MODE = True                   # <-- TRUE kar diya hai taaki aap khud test kar sakein
 # ============================================================
 
 DATA_FILE = "replies.json"
@@ -43,6 +44,14 @@ DATA = load_json(DATA_FILE, {
         "qr": "Yeh raha QR code 👇\nhttps://t.me/aapka_channel/12",
         "price": "Price list 👇\nhttps://t.me/aapka_channel/13",
         "feature": "Features 👇\nhttps://t.me/aapka_channel/14",
+        "hi": "Namaste! Main aapka assistant hoon. Kaise madad kar sakta hoon?",
+        "hello": "Hello! Kaise hain aap?",
+        "list": "Yeh hamari services ki list hai.",
+        "bro": "Haan bhai, batao kya help chahiye?",
+        "hlo": "Hello! Batao kya kaam hai?",
+        "reply": "Main yahan hoon! Aap kya poochhna chahte hain?",
+        "kya kar raha": "Main aapka intezaar kar raha tha! Batao kya karna hai?",
+        "kha ho": "Main yahan hoon aapke saath! Kaise madad karun?"
     },
     "offline_msg": "Main abhi offline hoon. Aap message chhod dein, main wapas aakar reply karunga.",
     "offline_spam_count": 3,
@@ -74,6 +83,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_id not in USERS:
         USERS.append(user_id)
         save_json(USERS_FILE, USERS)
+    
     if is_admin(update):
         await update.message.reply_text(
             "🤖 *MEGA ADMIN PANEL*\n\n"
@@ -84,7 +94,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "📊 *Stats:* /stats /export\n"
             "🔘 *Buttons:* /addbutton /delbutton\n"
             "⚙️ *Settings:* /setoffline_msg /setspam /toggle /help\n\n"
-            "💡 Har command ke baad format bataya jayega.",
+            "💡 *TEST MODE ON HAI:* Ab aap khud apne bot ko message karke reply check kar sakte hain.",
             parse_mode="Markdown"
         )
     else:
@@ -96,29 +106,11 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update): return
     await update.message.reply_text(
         "📖 *COMMANDS GUIDE*\n\n"
-        "*Replies:*\n"
         "`/add keyword | reply`\n"
         "`/del keyword`\n"
         "`/list`\n"
-        "`/clearall`\n\n"
-        "*Mode:*\n"
         "`/offline` / `/online`\n"
-        "`/maintenance`\n"
-        "`/setwelcome text`\n"
-        "`/toggle welcome` / `/toggle autoreply` / `/toggle forward`\n\n"
-        "*Broadcast:*\n"
         "`/broadcast text`\n"
-        "`/broadcast_photo caption`\n"
-        "`/schedule YYYY-MM-DD HH:MM text`\n"
-        "`/scheduled`\n\n"
-        "*Users:*\n"
-        "`/users` / `/ban id` / `/unban id` / `/banned`\n\n"
-        "*Stats:*\n"
-        "`/stats` / `/export`\n\n"
-        "*Buttons:*\n"
-        "`/addbutton keyword | Label1, Label2`\n"
-        "`/delbutton keyword`\n\n"
-        "*Settings:*\n"
         "`/setoffline_msg text`\n"
         "`/setspam 3 3`",
         parse_mode="Markdown"
@@ -172,6 +164,27 @@ async def cmd_online(update: Update, context: ContextTypes.DEFAULT_TYPE):
     save_json(DATA_FILE, DATA)
     await update.message.reply_text("🟢 Bot ONLINE mode mein hai.")
 
+async def cmd_setoffline_msg(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    msg = update.message.text.partition(" ")[2].strip()
+    if not msg:
+        await update.message.reply_text("Format: /setoffline_msg text"); return
+    DATA["offline_msg"] = msg; save_json(DATA_FILE, DATA)
+    await update.message.reply_text("✅ Offline message set.")
+
+async def cmd_setspam(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update): return
+    parts = update.message.text.split()
+    if len(parts) != 3:
+        await update.message.reply_text("Format: /setspam count delay"); return
+    try:
+        DATA["offline_spam_count"] = int(parts[1])
+        DATA["offline_spam_delay"] = int(parts[2])
+        save_json(DATA_FILE, DATA)
+        await update.message.reply_text(f"✅ Spam: {parts[1]} baar, {parts[2]} sec gap.")
+    except ValueError:
+        await update.message.reply_text("❌ Sirf numbers dalein.")
+
 async def cmd_maintenance(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update): return
     DATA["maintenance"] = not DATA.get("maintenance", False)
@@ -203,27 +216,6 @@ async def cmd_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"Forward: {'ON' if DATA['forward_to_admin'] else 'OFF'}")
     else:
         await update.message.reply_text("Options: welcome, autoreply, forward")
-
-async def cmd_setoffline_msg(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update): return
-    msg = update.message.text.partition(" ")[2].strip()
-    if not msg:
-        await update.message.reply_text("Format: /setoffline_msg text"); return
-    DATA["offline_msg"] = msg; save_json(DATA_FILE, DATA)
-    await update.message.reply_text("✅ Offline message set.")
-
-async def cmd_setspam(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update): return
-    parts = update.message.text.split()
-    if len(parts) != 3:
-        await update.message.reply_text("Format: /setspam count delay"); return
-    try:
-        DATA["offline_spam_count"] = int(parts[1])
-        DATA["offline_spam_delay"] = int(parts[2])
-        save_json(DATA_FILE, DATA)
-        await update.message.reply_text(f"✅ Spam: {parts[1]} baar, {parts[2]} sec gap.")
-    except ValueError:
-        await update.message.reply_text("❌ Sirf numbers dalein.")
 
 # ---------- Broadcast ----------
 async def cmd_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -402,30 +394,32 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not DATA.get("auto_reply_enabled", True) and not is_admin(update):
         return
 
-    matched = False
-    for keyword, reply in DATA["replies"].items():
-        if re.search(rf"\b{re.escape(keyword)}\b", user_text):
-            if keyword in DATA.get("buttons", {}):
-                buttons = [
-                    [InlineKeyboardButton(b, callback_data=f"btn_{keyword}")]
-                    for b in DATA["buttons"][keyword]
-                ]
-                await update.message.reply_text(reply, reply_markup=InlineKeyboardMarkup(buttons))
-            else:
-                await update.message.reply_text(reply)
-            matched = True
-            await asyncio.sleep(0.5)
+    # TEST MODE: Agar TEST_MODE True hai, toh Admin ko bhi reply jayega
+    if not is_admin(update) or TEST_MODE:
+        matched = False
+        for keyword, reply in DATA["replies"].items():
+            if re.search(rf"\b{re.escape(keyword)}\b", user_text):
+                if keyword in DATA.get("buttons", {}):
+                    buttons = [
+                        [InlineKeyboardButton(b, callback_data=f"btn_{keyword}")]
+                        for b in DATA["buttons"][keyword]
+                    ]
+                    await update.message.reply_text(reply, reply_markup=InlineKeyboardMarkup(buttons))
+                else:
+                    await update.message.reply_text(reply)
+                matched = True
+                await asyncio.sleep(0.5)
 
-    if not matched and DATA.get("forward_to_admin", True) and not is_admin(update):
-        try:
-            await context.bot.forward_message(
-                chat_id=ADMIN_ID,
-                from_chat_id=update.message.chat_id,
-                message_id=update.message.message_id
-            )
-            await update.message.reply_text("📨 Aapka message admin ko bhej diya gaya hai.")
-        except Exception:
-            pass
+        if not matched and DATA.get("forward_to_admin", True) and not is_admin(update):
+            try:
+                await context.bot.forward_message(
+                    chat_id=ADMIN_ID,
+                    from_chat_id=update.message.chat_id,
+                    message_id=update.message.message_id
+                )
+                await update.message.reply_text("📨 Aapka message admin ko bhej diya gaya hai.")
+            except Exception:
+                pass
 
 # ---------- Scheduler ----------
 async def check_scheduled(context: ContextTypes.DEFAULT_TYPE):
@@ -477,7 +471,7 @@ def main():
     if job_queue:
         job_queue.run_repeating(check_scheduled, interval=60, first=10)
 
-    print("✅ MEGA BOT chal raha hai... (Ctrl+C se band)")
+    print("✅ MEGA BOT chal raha hai... (Test Mode ON)")
     app.run_polling()
 
 if __name__ == "__main__":
